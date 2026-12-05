@@ -1,0 +1,25 @@
+CC := x86_64-w64-mingw32-gcc
+OBJDUMP := x86_64-w64-mingw32-objdump
+CFLAGS := -O2 -fno-omit-frame-pointer -Wall -Wextra -Werror -D_WIN32_WINNT=0x0601
+LDFLAGS := -shared -static-libgcc -Wl,--enable-stdcall-fixup
+LIBS := -lkernel32 -luser32
+OUT := ../NBA\ 2K22/dinput8.dll
+OUTQ := ../NBA 2K22/dinput8.dll
+
+SRCS := dinput8_proxy.c bridge_core.c
+
+.PHONY: all clean verify
+
+all: $(OUT)
+
+$(OUT): $(SRCS) dinput8.def bridge_offsets.h bridge_ipc.h
+	$(CC) $(CFLAGS) $(LDFLAGS) -o "$(OUTQ)" $(SRCS) dinput8.def $(LIBS)
+
+verify: $(OUT)
+	@echo "=== Export Table ==="
+	$(OBJDUMP) -p "$(OUTQ)" | grep -A 25 "Export Address Table"
+	@echo "=== Disassembly of Hook_GameMode_GetMode ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 55 "Hook_GameMode_GetMode"
+
+clean:
+	rm -f "$(OUTQ)"

@@ -1,0 +1,29 @@
+# Copyrighted game files, installed third-party mods, runtime bridge state/logs
+NBA 2K22/
+
+# Third-party redistributables, tools, and NLSC downloads
+_CommonRedist/
+nlsc_drop/
+tools/
+
+# Personal Wine bottle registries, configs, and game saves
+backups/
+
+# Third-party repack files
+Read_Me_Instructions.txt
+STEAMRIP*
+*.url
+
+# Compiled binaries, archives, game asset files, and OS/Python caches
+*.dll
+*.exe
+*.o
+*.iff
+*.7z
+*.rar
+*.zip
+*.log
+*.crdownload
+__pycache__/
+*.py[cod]
+.DS_Store
