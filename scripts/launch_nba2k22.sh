@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      echo "Pemakaian: $0 [--backend dxmt|dxvk|d3dmetal] [--no-studio] [--no-backup]"
+      echo "Usage: $0 [--backend dxmt|dxvk|d3dmetal] [--no-studio] [--no-backup]"
       exit 0
       ;;
     *)
@@ -44,47 +44,47 @@ done
 case "${BACKEND}" in
   dxmt|dxvk|d3dmetal) ;;
   *)
-    echo "ERROR: Backend tidak dikenal '${BACKEND}'. Pilih: dxmt | dxvk | d3dmetal"
+    echo "ERROR: Unknown backend '${BACKEND}'. Choose: dxmt | dxvk | d3dmetal"
     exit 1
     ;;
 esac
 
 if [[ ! -x "${CX_WINE}" ]]; then
-  echo "ERROR: CrossOver Preview wine tidak ditemukan di: ${CX_WINE}"
+  echo "ERROR: CrossOver Preview wine binary not found at: ${CX_WINE}"
   exit 1
 fi
 
 if [[ ! -f "${GAME_DIR}/NBA2K22.exe" ]]; then
-  echo "ERROR: NBA2K22.exe tidak ditemukan di: ${GAME_DIR}"
+  echo "ERROR: NBA2K22.exe not found in: ${GAME_DIR}"
   exit 1
 fi
 
-echo "[1/4] Sinkronisasi konfigurasi CrossOver (AppDefaults NBA2K22.exe & Borderless)..."
+echo "[1/4] Syncing CrossOver config (AppDefaults NBA2K22.exe & Borderless)..."
 python3 "${CONFIGURE_PY}"
 
 if [[ "${NO_BACKUP}" -eq 0 && -x "${BACKUP_SH}" ]]; then
-  echo "[2/4] Backup otomatis save & config..."
+  echo "[2/4] Automatic save & config backup..."
   "${BACKUP_SH}"
 else
-  echo "[2/4] Backup dilewati (--no-backup)"
+  echo "[2/4] Backup skipped (--no-backup)"
 fi
 
 if [[ "${NO_STUDIO}" -eq 0 && -f "${STUDIO_PY}" ]]; then
   if ! lsof -iTCP:"${STUDIO_PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "[3/4] Menyalakan Web Studio di http://127.0.0.1:${STUDIO_PORT} ..."
+    echo "[3/4] Starting Web Studio at http://127.0.0.1:${STUDIO_PORT} ..."
     nohup python3 "${STUDIO_PY}" --port "${STUDIO_PORT}" >/tmp/nba2k22_studio.log 2>&1 &
     sleep 0.6
   else
-    echo "[3/4] Web Studio sudah berjalan di http://127.0.0.1:${STUDIO_PORT}"
+    echo "[3/4] Web Studio already running at http://127.0.0.1:${STUDIO_PORT}"
   fi
 else
-  echo "[3/4] Web Studio dilewati (--no-studio)"
+  echo "[3/4] Web Studio skipped (--no-studio)"
 fi
 
-echo "[4/4] Meluncurkan NBA 2K22 via CrossOver Preview 27.0 (backend=${BACKEND})..."
+echo "[4/4] Launching NBA 2K22 via CrossOver Preview 27.0 (backend=${BACKEND})..."
 echo "      Web Control Panel : http://127.0.0.1:${STUDIO_PORT}"
-echo "      Overlay Looyh Hook: tekan F8 di dalam game (bila NBA 2K22 Hook terpasang)"
-echo "      Log Bridge        : ${GAME_DIR}/nba2k22_bridge/bridge.log"
+echo "      Looyh Hook Overlay: press F8 in-game (when NBA 2K22 Hook is installed)"
+echo "      Bridge Log        : ${GAME_DIR}/nba2k22_bridge/bridge.log"
 
 cd "${GAME_DIR}"
 if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then

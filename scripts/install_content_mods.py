@@ -258,7 +258,7 @@ def install_all() -> dict[str, Any]:
                         shutil.copytree(src_item, variants_dir / keep_item)
                     elif src_item.is_file():
                         shutil.copy2(src_item, variants_dir / keep_item)
-                variant_note = "Default `with stanchion` (`f906.iff` + `s906.iff`); 3 varian tersimpan di `variants/`"
+                variant_note = "Default `with stanchion` (`f906.iff` + `s906.iff`); 3 variants stored in `variants/`"
 
             elif df_id == "13061":
                 # Washington Wizards City: install non-overlapping 2017-2018, 2018-2019, 2021-2022; keep 2019-2020 & 2020-2021 in variants/
@@ -277,7 +277,7 @@ def install_all() -> dict[str, Any]:
                     a_dir = root_dir / alt_season
                     if a_dir.is_dir():
                         copy_iff_tree(a_dir, variants_dir / alt_season)
-                variant_note = "Aktif: 2017-18, 2018-19 & 2021-22 City; varian 2019-20 & 2020-21 disimpan di `variants/`"
+                variant_note = "Active: 2017-18, 2018-19 & 2021-22 City; 2019-20 & 2020-21 variants stored in `variants/`"
             else:
                 copied_rels = copy_iff_tree(root_dir, dest_pack_dir)
 
@@ -375,15 +375,15 @@ def write_report(data: dict[str, Any]) -> None:
     total_iffs = sum(p["iff_count"] for p in installed)
 
     lines: list[str] = [
-        "# Laporan Instalasi Mod Konten NLSC (`NBA 2K22/mods/`) — NBA 2K22",
+        "# NLSC Content Mod Installation Report (`NBA 2K22/mods/`) — NBA 2K22",
         "",
-        "Dokumen ini mencatat hasil sinkronisasi otomatis kategori konten NLSC (`cat=251` — Shoes, Frontend Art, Game Art, Jerseys, dan Courts) menggunakan Google Chrome CDP lokal dan instalasinya ke folder terisolasi `NBA 2K22/mods/` untuk **NBA2K_Hook**.",
+        "This document records the automated synchronization results for NLSC content categories (`cat=251` — Shoes, Frontend Art, Game Art, Jerseys, and Courts) using local Google Chrome CDP and isolated extraction into `NBA 2K22/mods/` for **NBA2K_Hook**.",
         "",
-        "> **Kebijakan Keamanan & Non-Bypass:** Tidak ada CAPTCHA, gate login, atau proteksi host yang dilewati. Hanya file game `.iff` yang disalin ke `NBA 2K22/mods/`; arsip non-`.iff` (resource kreator) disimpan terpisah di `nlsc_drop/content_packs/` dan seluruh ekstensi eksekusi berbahaya (`.exe`, `.dll`, `.bat`, `.cmd`, `.msi`, `.scr`, `.ps1`, `.vbs`, `.js`, `.lnk`) diblokir ketat.",
+        "> **Security & Non-Bypass Policy:** No CAPTCHAs, login gates, or host protections were bypassed. Only game `.iff` files were copied into `NBA 2K22/mods/`; non-`.iff` archives (creator resources) were kept separately in `nlsc_drop/content_packs/`, and all executable extensions (`.exe`, `.dll`, `.bat`, `.cmd`, `.msi`, `.scr`, `.ps1`, `.vbs`, `.js`, `.lnk`) were strictly blocked.",
         "",
-        "## 1. Ringkasan per Kategori",
+        "## 1. Summary by Category",
         "",
-        "| Kategori | Total di NLSC | Terpasang di `NBA 2K22/mods/` | Resource Kreator (`nlsc_drop/`) | Host Eksternal Manual | Link Mati / Kuota Habis | Timeout / Error Lain |",
+        "| Category | Total on NLSC | Installed in `NBA 2K22/mods/` | Creator Resources (`nlsc_drop/`) | Manual External Host | Dead Link / Quota Exceeded | Timeout / Other Error |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
 
@@ -393,19 +393,19 @@ def write_report(data: dict[str, Any]) -> None:
             f"| `{c}` | {st['total']} | **{st['installed']}** | {st['creator']} | {st['external_manual']} | {st['dead']} | {st['error_or_other']} |"
         )
     lines.append(
-        f"| **Total (5 Kategori)** | **{sum(x['total'] for x in cat_stats.values())}** | **{len(installed)}** | **{len(creators)}** | "
+        f"| **Total (5 Categories)** | **{sum(x['total'] for x in cat_stats.values())}** | **{len(installed)}** | **{len(creators)}** | "
         f"**{sum(x['external_manual'] for x in cat_stats.values())}** | **{sum(x['dead'] for x in cat_stats.values())}** | "
         f"**{sum(x['error_or_other'] for x in cat_stats.values())}** |"
     )
     lines.extend(
         [
             "",
-            f"- **Total file `.iff` aktif terpasang:** `{total_iffs}` file (`{fmt_mb(total_bytes)}`) di `{len(installed)}` folder mod terisolasi.",
-            f"- **Pack diblokir karena executable berbahaya:** `{len(blocked)}`",
+            f"- **Total active `.iff` files installed:** `{total_iffs}` files (`{fmt_mb(total_bytes)}`) across `{len(installed)}` isolated mod folders.",
+            f"- **Packs blocked due to dangerous executables:** `{len(blocked)}`",
             "",
-            "## 2. Daftar Mod Pack Terpasang di `NBA 2K22/mods/`",
+            "## 2. Installed Mod Packs in `NBA 2K22/mods/`",
             "",
-            "| # | Kategori | ID (`df_id`) | Nama Mod | Folder di `NBA 2K22/mods/` | Jumlah `.iff` | Ukuran | Catatan |",
+            "| # | Category | ID (`df_id`) | Mod Title | Folder in `NBA 2K22/mods/` | `.iff` Count | Size | Notes |",
             "|---:|---|---:|---|---|---:|---:|---|",
         ]
     )
@@ -418,15 +418,15 @@ def write_report(data: dict[str, Any]) -> None:
     lines.extend(
         [
             "",
-            "### Catatan Paket Multi-Varian (`13000` & `13061`)",
-            "- **Rec Center (`Courts_13000_Rec_Center_For_Offline_Play/`):** Terpasang default dengan `f906.iff` + varian `with stanchion` (`s906.iff`). Jika ingin mengganti model ring (`with hanging basket type 1` atau `with stanchion 2`), salin `s906.iff` dari subfolder `nlsc_drop/content_packs/Courts/13000_Rec_Center_For_Offline_Play_by_TGsoGood_/variants/` untuk menimpa `NBA 2K22/mods/Courts_13000_Rec_Center_For_Offline_Play/s906.iff`.",
-            "- **Washington Wizards Nike City (`Jerseys_13061_Washington_Wizards_Nike_City_Jerseys/`):** Terpasang set non-bentrok musim `2017-2018`, `2018-2019`, dan `2021-2022`. Varian City `2019-2020` dan `2020-2021` (yang memakai slot file sama `u002was_current_city.iff`) tersimpan di `nlsc_drop/content_packs/Jerseys/13061_Washington_Wizards_Nike_City_Jerseys_Pac/variants/`.",
+            "### Multi-Variant Pack Notes (`13000` & `13061`)",
+            "- **Rec Center (`Courts_13000_Rec_Center_For_Offline_Play/`):** Installed by default with `f906.iff` + the `with stanchion` variant (`s906.iff`). To switch hoop models (`with hanging basket type 1` or `with stanchion 2`), copy `s906.iff` from `nlsc_drop/content_packs/Courts/13000_Rec_Center_For_Offline_Play_by_TGsoGood_/variants/` over `NBA 2K22/mods/Courts_13000_Rec_Center_For_Offline_Play/s906.iff`.",
+            "- **Washington Wizards Nike City (`Jerseys_13061_Washington_Wizards_Nike_City_Jerseys/`):** Installed the non-conflicting `2017-2018`, `2018-2019`, and `2021-2022` seasons. Alternate City variants `2019-2020` and `2020-2021` (which share the same `u002was_current_city.iff` slot) are stored in `nlsc_drop/content_packs/Jerseys/13061_Washington_Wizards_Nike_City_Jerseys_Pac/variants/`.",
             "",
-            "## 3. Tumpang-Tindih (Overlap) File Antar Mod Pack",
+            "## 3. Cross-Pack File Overlaps",
             "",
-            f"Ditemukan **{len(overlaps)}** nama file relatif yang dimiliki oleh lebih dari satu folder mod (disimpan non-destruktif di folder masing-masing):",
+            f"Found **{len(overlaps)}** relative file paths shared by more than one mod folder (stored non-destructively in each pack's own folder):",
             "",
-            "| File Relatif (`.iff`) | Folder Mod yang Memiliki File Ini |",
+            "| Relative File (`.iff`) | Mod Folders Containing This File |",
             "|---|---|",
         ]
     )
@@ -436,21 +436,21 @@ def write_report(data: dict[str, Any]) -> None:
             packs_fmt = ", ".join(f"`{p}/`" for p in ov["packs"])
             lines.append(f"| `{ov['rel_path']}` | {packs_fmt} |")
     else:
-        lines.append("| *(Tidak ada overlap)* | - |")
+        lines.append("| *(No overlaps found)* | - |")
 
     lines.extend(
         [
             "",
-            "### Cara Mengatur Prioritas / Toggle di Menu `F8` (`NBA2K_Hook`)",
-            "1. Di dalam game NBA 2K22, tekan **`F8`** untuk membuka overlay **NBA2K_Hook**.",
-            "2. Buka tab **`Resources`** (daftar subfolder di `NBA 2K22/mods/`).",
-            "3. Untuk file yang overlap (misalnya set Dallas `P21-DAL2K22` vs versi recolor `kobedurant`, atau 76ers `P21-PHI2K22v1.2` vs `kobedurant`), aktifkan atau geser urutan prioritas folder yang diinginkan, atau matikan salah satu folder dengan uncheck agar tidak saling menimpa.",
+            "### Adjusting Priority / Toggling Packs via `F8` (`NBA2K_Hook`)",
+            "1. While in NBA 2K22, press **`F8`** to open the **NBA2K_Hook** overlay.",
+            "2. Open the **`Resources`** tab (lists every subfolder inside `NBA 2K22/mods/`).",
+            "3. For overlapping files (e.g., Dallas `P21-DAL2K22` vs `kobedurant` recolor, or 76ers `P21-PHI2K22v1.2` vs `kobedurant`), reorder priority or uncheck whichever pack you want disabled.",
             "",
-            "## 4. Resource Kreator Tersimpan Terpisah (`nlsc_drop/content_packs/`)",
+            "## 4. Creator Resources Stored Separately (`nlsc_drop/content_packs/`)",
             "",
-            "File di bawah ini berhasil diunduh utuh, namun bukan berisi `.iff` siap-pakai untuk folder `mods/` melainkan paket aset modder / file Blender, sehingga sengaja **tidak** dipasang ke `NBA 2K22/mods/`:",
+            "The downloads below succeeded intact, but contain modder asset kits or Blender files rather than drop-in `.iff` files, so they were intentionally **not** installed into `NBA 2K22/mods/`:",
             "",
-            "| Kategori | ID | Nama | File | Ukuran | Lokasi Staging |",
+            "| Category | ID | Name | File | Size | Staging Path |",
             "|---|---:|---|---|---:|---|",
         ]
     )
@@ -463,24 +463,24 @@ def write_report(data: dict[str, Any]) -> None:
     lines.extend(
         [
             "",
-            "## 5. Daftar Lengkap Item yang Dilewati / Gagal Unduh",
+            "## 5. Complete List of Skipped / Failed Downloads",
             "",
-            f"Total **{len(skipped)}** item dari 5 kategori tidak terunduh otomatis (host eksternal yang memerlukan klik manual/JS seperti Mega.nz, link mati 404/kuota habis, atau timeout jaringan saat sinkronisasi):",
+            f"A total of **{len(skipped)}** items across the 5 categories were not downloaded automatically (external hosts requiring manual/JS clicks such as Mega.nz, dead 404/quota links, or network timeouts during sync):",
             "",
-            "| # | Kategori | ID | Judul | Status | Alasan | Link NLSC | Link Eksternal |",
+            "| # | Category | ID | Title | Status | Reason | NLSC Link | External Link |",
             "|---:|---|---:|---|---|---|---|---|",
         ]
     )
 
     for idx, s in enumerate(skipped, 1):
         ext_url = s.get("external_url") or ""
-        ext_col = f"[Link Eksternal]({ext_url})" if ext_url and not str(ext_url).startswith("chrome-error") else (md_escape(str(ext_url)) or "-")
+        ext_col = f"[External Link]({ext_url})" if ext_url and not str(ext_url).startswith("chrome-error") else (md_escape(str(ext_url)) or "-")
         lines.append(
             f"| {idx} | `{s.get('category', '-')}` | {s['df_id']} | {md_escape(s.get('title', ''))} | `{s.get('status')}` | `{md_escape(s.get('reason', '-'))}` | [NLSC #{s['df_id']}]({s.get('nlsc_url', '')}) | {ext_col} |"
         )
 
     if blocked:
-        lines.extend(["", "## 6. Pack Diblokir Karena Ekstensi Berbahaya", ""])
+        lines.extend(["", "## 6. Packs Blocked Due to Dangerous Extensions", ""])
         for b in blocked:
             lines.append(f"- `{b['df_id']}` ({b['title']}): {', '.join(b['blocked_files'])}")
 

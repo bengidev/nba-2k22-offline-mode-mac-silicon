@@ -69,7 +69,7 @@ def build_section_text(overrides: dict[str, str]) -> str:
 
 def apply_user_reg(check_only: bool) -> bool:
     if not USER_REG.exists():
-        print(f"ERROR: {USER_REG} tidak ditemukan")
+        print(f"ERROR: {USER_REG} not found")
         return False
 
     text = USER_REG.read_text(encoding="utf-8", errors="ignore")
@@ -78,12 +78,12 @@ def apply_user_reg(check_only: bool) -> bool:
     current = parse_section_kv(m.group(1)) if m else {}
 
     if m and current == target:
-        print(f"OK [user.reg]: AppDefaults NBA2K22.exe sudah sesuai: {target}")
+        print(f"OK [user.reg]: AppDefaults NBA2K22.exe matches expected: {target}")
         return True
 
     if check_only:
         print(
-            f"DRIFT [user.reg]: saat ini={current if m else 'TIDAK ADA'}, target={target}"
+            f"DRIFT [user.reg]: current={current if m else 'MISSING'}, target={target}"
         )
         return False
 
@@ -109,7 +109,7 @@ def apply_user_reg(check_only: bool) -> bool:
 
 def apply_video_cfg(check_only: bool) -> bool:
     if not VIDEO_CFG.exists():
-        print(f"INFO [VideoSettings.cfg]: belum ada di {VIDEO_CFG} (akan dibuat game saat boot pertama)")
+        print(f"INFO [VideoSettings.cfg]: not present yet at {VIDEO_CFG} (will be created on first launch)")
         return True
 
     cfg = json.loads(VIDEO_CFG.read_text(encoding="utf-8"))
@@ -141,13 +141,13 @@ def restore_initial() -> None:
             shutil.copy2(src, dst)
             print(f"RESTORED: {src} -> {dst}")
         else:
-            print(f"SKIP: backup {src} tidak ada")
+            print(f"SKIP: backup {src} does not exist")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Konfigurasi CrossOver per-app NBA 2K22")
-    parser.add_argument("--check", action="store_true", help="Audit saja tanpa mengubah file")
-    parser.add_argument("--restore", action="store_true", help="Pulihkan user.reg & VideoSettings.cfg awal")
+    parser = argparse.ArgumentParser(description="Per-app CrossOver configuration for NBA 2K22")
+    parser.add_argument("--check", action="store_true", help="Audit only without modifying files")
+    parser.add_argument("--restore", action="store_true", help="Restore initial user.reg & VideoSettings.cfg backups")
     args = parser.parse_args()
 
     if args.restore:

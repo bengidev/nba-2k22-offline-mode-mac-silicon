@@ -35,7 +35,7 @@ if [[ -d "${ROAMING_2K}" ]]; then
   COUNT=$((COUNT + N2))
 fi
 
-# Pertahankan maksimal 15 backup terbaru
+# Keep at most the 15 latest backups
 if [[ -d "${BACKUP_ROOT}" ]]; then
   OLD_DIRS=$(ls -1dt "${BACKUP_ROOT}"/*/ 2>/dev/null | tail -n +16 || true)
   if [[ -n "${OLD_DIRS}" ]]; then
@@ -45,4 +45,4 @@ if [[ -d "${BACKUP_ROOT}" ]]; then
   fi
 fi
 
-echo "Backup selesai (${COUNT} file) -> ${DEST}"
+echo "Backup completed (${COUNT} files) -> ${DEST}"

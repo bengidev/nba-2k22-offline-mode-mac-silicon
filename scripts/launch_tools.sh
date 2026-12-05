@@ -19,12 +19,12 @@ if [[ ! -f "${TOOLS_EXE}" && -d "${TOOLS_DIR}" ]]; then
 fi
 
 if [[ ! -f "${TOOLS_EXE}" ]]; then
-  echo "NBA 2K22 Tools belum terpasang di ${TOOLS_DIR}."
-  echo "Taruh NBA2K22_Tools_Setup_V1.0.1.exe ke nlsc_drop/ lalu jalankan ./scripts/install_nlsc_mods.sh."
-  echo "Atau gunakan macOS Web Control Panel: http://127.0.0.1:22022"
+  echo "NBA 2K22 Tools is not installed in ${TOOLS_DIR}."
+  echo "Place NBA2K22_Tools_Setup_V1.0.1.exe in nlsc_drop/ and run ./scripts/install_nlsc_mods.sh."
+  echo "Or use the macOS Web Control Panel: http://127.0.0.1:22022"
   exit 1
 fi
 
-echo "Meluncurkan ${TOOLS_EXE} (Native Win32 C++) pada bottle & wineserver '${BOTTLE_NAME}'..."
+echo "Launching ${TOOLS_EXE} (Native Win32 C++) on bottle & wineserver '${BOTTLE_NAME}'..."
 cd "$(dirname "${TOOLS_EXE}")"
 exec "${CX_WINE}" --bottle "${BOTTLE_NAME}" "${TOOLS_EXE}"

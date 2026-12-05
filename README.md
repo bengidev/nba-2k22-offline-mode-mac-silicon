@@ -1,72 +1,72 @@
 # NBA 2K22 Offline Mode & Cutscene Bridge — macOS Apple Silicon (CrossOver Preview)
 
-Toolchain lengkap untuk menjalankan **NBA 2K22** secara offline di **macOS Apple Silicon** (**CrossOver Preview 27.0+ / DXMT**) dengan dukungan penuh MyCAREER Offline Cutscene, kontrol SP/VC/Badge, bypass kosmetik, Web Studio macOS (Zero-WPF), serta sinkronisasi mod komunitas NLSC secara terisolasi.
+A complete toolchain for running **NBA 2K22** offline on **macOS Apple Silicon** (**CrossOver Preview 27.0+ / DXMT**) with full MyCAREER Offline Cutscene support, live SP/VC/Badge control, cosmetic validation bypass, a Zero-WPF macOS Web Studio, and isolated NLSC community mod automation.
 
-> **Catatan Konten & Lisensi:** Repositori ini hanya memuat *source code* proxy DLL, skrip otomasi, Web Studio, katalog scene, dan dokumentasi. Seluruh aset game berhak cipta (`NBA 2K22/`), binary/arsip pihak ketiga dari NLSC (`NBA2K_Hook`, `NBA2K22 Tools`, pack `.iff` di `nlsc_drop/` / `tools/`), serta backup registry/save pribadi (`backups/`) dikecualikan secara ketat melalui [`.gitignore`](./.gitignore).
+> **Content & Licensing Notice:** This repository contains only the companion proxy DLL source code, automation scripts, Web Studio, extracted scene catalog, and documentation. Copyrighted game assets (`NBA 2K22/`), third-party NLSC binaries and archives (`NBA2K_Hook`, `NBA2K22 Tools`, `.iff` packs under `nlsc_drop/` or `tools/`), and personal bottle registries/saves (`backups/`) are strictly excluded via [`.gitignore`](./.gitignore).
 
 ---
 
-## Fitur Utama
+## Key Features
 
 1. **Companion Proxy DLL ([`bridge_src/`](./bridge_src) → `NBA 2K22/dinput8.dll`)**
-   - **MyCAREER Offline Cutscene Bridge:** Hook berbasis *return-address* pada `GameMode_GetMode()` (`0x140ede630`) sehingga hanya subsistem cutscene (`dir_story.vcc`, `StorySceneEnvironment`, `Director2`, `CareerTimeline`) yang melihat mode `3` (*MyCAREER*), sementara penyimpanan save & logika lain tetap aman di mode `4` (*CAREEROFFLINE*).
-   - **Currency, Atribut & Badge Upgrade Points:** Kontrol langsung Offline SP, VC/MT/Tokens global (`0x14648db08`), serta Badge Points aman terhadap invarian `extra_pool`.
-   - **Kosmetik, Sepatu & Aksesoris:** Bypass runtime `ValidateClothes` (`0x140be4750`) dan dukungan injeksi CRC item (`CAREERMODE_PURCHASED_DATA`).
-   - **Looyh Hook Chaining:** Otomatis memuat `looyh_dinput8.dll` + memverifikasi `NBA2K_Hook.dll` tanpa bentrok.
+   - **MyCAREER Offline Cutscene Bridge:** Uses a return-address-scoped hook on `GameMode_GetMode()` (`0x140ede630`) so only the cutscene subsystems (`dir_story.vcc`, `StorySceneEnvironment`, `Director2`, `CareerTimeline`) see mode `3` (*MyCAREER*), while local save persistence and the rest of the engine stay safely in mode `4` (*CAREEROFFLINE*).
+   - **Currency, Attribute & Badge Upgrade Points:** Direct live control over Offline SP, global VC/MT/Tokens (`0x14648db08`), and Badge Upgrade Points while enforcing the `extra_pool` invariant to prevent debug assertions.
+   - **Cosmetics, Shoes, Accessories & Tattoos:** Runtime bypass of `ValidateClothes` (`0x140be4750`) and CRC injection into `CAREERMODE_PURCHASED_DATA`.
+   - **Looyh Hook Chaining:** Automatically chains to `looyh_dinput8.dll` and verifies `NBA2K_Hook.dll` without DLL collisions.
 
 2. **Zero-WPF macOS Web Studio ([`studio/nba2k22_studio.py`](./studio/nba2k22_studio.py))**
-   - Panel kontrol web lokal di `http://127.0.0.1:22022` tanpa perlu memasang `.NET Framework 4.8` / WPF ke bottle bersama.
-   - Memuat katalog **3.707 StoryScene** ([`studio/scenes_catalog.json`](./studio/scenes_catalog.json) & [`studio/extract_scenes.py`](./studio/extract_scenes.py)) beserta inspektor status mod/environment live.
+   - Local web control panel at `http://127.0.0.1:22022` that eliminates any need to install `.NET Framework 4.8` / WPF into a shared Wine bottle.
+   - Bundles the **3,707-entry StoryScene** catalog ([`studio/scenes_catalog.json`](./studio/scenes_catalog.json) & [`studio/extract_scenes.py`](./studio/extract_scenes.py)) and live environment/mod inspection.
 
-3. **Isolasi Bottle & Launcher CrossOver ([`scripts/`](./scripts))**
-   - [`scripts/configure_crossover.py`](./scripts/configure_crossover.py): Memasang `DllOverrides` hanya pada `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]` dan `WINDOWMODE=1` (Borderless Windowed) tanpa menyentuh game lain di bottle yang sama.
-   - [`scripts/launch_nba2k22.sh`](./scripts/launch_nba2k22.sh): Auto-backup save ([`scripts/backup_saves.sh`](./scripts/backup_saves.sh)), menyalakan Web Studio, dan menjalankan game dengan backend per-sesi (`dxmt` / `dxvk` / `d3dmetal`).
-   - [`scripts/launch_tools.sh`](./scripts/launch_tools.sh): Menjalankan `NBA 2K22 Tools` pada bottle & wineserver yang sama.
+3. **Shared-Bottle Isolation & CrossOver Launchers ([`scripts/`](./scripts))**
+   - [`scripts/configure_crossover.py`](./scripts/configure_crossover.py): Scopes `DllOverrides` strictly to `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]` and sets `WINDOWMODE=1` (Borderless Windowed) without touching other games in the same bottle.
+   - [`scripts/launch_nba2k22.sh`](./scripts/launch_nba2k22.sh): Automatically backs up saves ([`scripts/backup_saves.sh`](./scripts/backup_saves.sh)), starts the Web Studio, and launches NBA 2K22 with per-session graphics backend selection (`dxmt` / `dxvk` / `d3dmetal`).
+   - [`scripts/launch_tools.sh`](./scripts/launch_tools.sh): Launches `NBA 2K22 Tools` inside the same CrossOver bottle and wineserver.
 
-4. **Sinkronisasi & Instalasi Mod NLSC Aman ([`scripts/`](./scripts))**
-   - [`scripts/fetch_nlsc_chrome.mjs`](./scripts/fetch_nlsc_chrome.mjs) & [`scripts/install_nlsc_mods.sh`](./scripts/install_nlsc_mods.sh): Unduh & pasang `NBA2K22_Hook`, `Scripts.zip`, dan `NBA2K22 Tools` via Google Chrome CDP lokal (tanpa bypass CAPTCHA/login).
-   - [`scripts/sync_nlsc_content_mods.mjs`](./scripts/sync_nlsc_content_mods.mjs) & [`scripts/install_content_mods.py`](./scripts/install_content_mods.py): Utilitas opsional untuk mengunduh kategori konten aman (`Shoes`, `FrontendArt`, `GameArt`, `Jerseys`, `Courts`), mengekstrak terisolasi ke `NBA 2K22/mods/<Pack>/`, memfilter ketat hanya `.iff`, mendeteksi overlap antar-pack, dan membuat laporan `nlsc_mods_report.md` saat dijalankan.
+4. **Safe NLSC Mod Sync & Installation ([`scripts/`](./scripts))**
+   - [`scripts/fetch_nlsc_chrome.mjs`](./scripts/fetch_nlsc_chrome.mjs) & [`scripts/install_nlsc_mods.sh`](./scripts/install_nlsc_mods.sh): Downloads and installs `NBA2K22_Hook`, `Scripts.zip`, and `NBA2K22 Tools` via local Google Chrome CDP (strictly skipping any CAPTCHA/login gates).
+   - [`scripts/sync_nlsc_content_mods.mjs`](./scripts/sync_nlsc_content_mods.mjs) & [`scripts/install_content_mods.py`](./scripts/install_content_mods.py): Optional utilities to sync safe NLSC content categories (`Shoes`, `FrontendArt`, `GameArt`, `Jerseys`, `Courts`), extract `.iff` assets into isolated `NBA 2K22/mods/<Pack>/` folders, detect file overlaps across packs, and generate `nlsc_mods_report.md`.
 
 ---
 
-## Prasyarat & Quickstart
+## Prerequisites & Quickstart
 
-### Prasyarat di macOS
-- **CrossOver Preview** (`27.0+`, dengan bottle Windows 10 64-bit)
-- **mingw-w64** (`x86_64-w64-mingw32-gcc`, misalnya via Homebrew: `brew install mingw-w64`)
+### macOS Prerequisites
+- **CrossOver Preview** (`27.0+`, Windows 10 64-bit bottle)
+- **mingw-w64** (`x86_64-w64-mingw32-gcc`, e.g., `brew install mingw-w64`)
 - **Python 3.10+** & **Node.js 20+**
-- **Extractor arsip** (untuk mod NLSC): `/usr/bin/unzip`, `7zz` (`brew install sevenzip`), dan `unrar` bawaan CrossOver
-- **Google Chrome** (opsional, untuk sinkronisasi Chrome CDP ke NLSC)
+- **Archive extractors** (for NLSC mods): `/usr/bin/unzip`, `7zz` (`brew install sevenzip`), and CrossOver's bundled `unrar`
+- **Google Chrome** (optional, for automated NLSC Chrome CDP downloads)
 
-### Langkah Pemasangan
-1. Letakkan isi repositori ini di folder induk `NBA 2K22/` (sehingga sejajar dengan folder game `NBA 2K22/`).
-2. Compile Companion Proxy DLL `NBA 2K22/dinput8.dll`:
+### Setup Steps
+1. Place the contents of this repository in your NBA 2K22 workspace directory (alongside the `NBA 2K22/` game folder).
+2. Build the Companion Proxy DLL (`NBA 2K22/dinput8.dll`):
    ```bash
    cd bridge_src && make
    ```
-3. *(Opsional)* Unduh & pasang ekosistem Looyh Hook / Tools / Scripts atau paket konten NLSC:
+3. *(Optional)* Download and install the Looyh Hook / Tools / Script Pack ecosystem or NLSC content packs:
    ```bash
    node scripts/fetch_nlsc_chrome.mjs
    bash scripts/install_nlsc_mods.sh
 
-   # Sinkronisasi konten mod (Shoes, Frontend Art, Game Art, Jerseys, Courts):
+   # Optional content mod sync (Shoes, Frontend Art, Game Art, Jerseys, Courts):
    node scripts/sync_nlsc_content_mods.mjs --cats 257,259,258,255,256
    python3 scripts/install_content_mods.py
    ```
-4. Jalankan game + Web Control Panel:
+4. Launch the game and Web Control Panel:
    ```bash
    ./scripts/launch_nba2k22.sh
    ```
-   Buka browser macOS ke **http://127.0.0.1:22022**, dan tekan **`F8`** di dalam game untuk overlay **NBA2K_Hook**.
+   Open **http://127.0.0.1:22022** in your macOS browser, and press **`F8`** in-game for the **NBA2K_Hook** overlay.
 
 ### Environment Overrides
-Skrip secara default menargetkan bottle `Windows 10 Bottle` di `~/Library/Application Support/CrossOver/Bottles/`. Gunakan variabel environment atau argumen berikut bila bottle Anda berbeda:
+Scripts target the `Windows 10 Bottle` directory under `~/Library/Application Support/CrossOver/Bottles/` by default. Override these variables or pass a backend flag if your setup differs:
 ```bash
-export CROSSOVER_BOTTLE="Nama Bottle Anda"
-# atau path lengkap bottle:
-export CROSSOVER_BOTTLE_DIR="/path/ke/bottle"
+export CROSSOVER_BOTTLE="Your Bottle Name"
+# or specify the full bottle path:
+export CROSSOVER_BOTTLE_DIR="/path/to/bottle"
 
-# Pilih backend grafis per-sesi:
+# Per-session graphics backend:
 ./scripts/launch_nba2k22.sh --backend dxmt      # default
 ./scripts/launch_nba2k22.sh --backend dxvk
 ./scripts/launch_nba2k22.sh --backend d3dmetal
@@ -74,6 +74,6 @@ export CROSSOVER_BOTTLE_DIR="/path/ke/bottle"
 
 ---
 
-## Dokumentasi Lanjutan
-- Panduan operasional & troubleshooting: [`README_MOD_SETUP.md`](./README_MOD_SETUP.md)
-- Desain teknis & alamat memori offline bridge: [`docs/superpowers/specs/2026-12-05-nba2k22-opsi2-crossover-cutscenes-design.md`](./docs/superpowers/specs/2026-12-05-nba2k22-opsi2-crossover-cutscenes-design.md)
+## Additional Documentation
+- Operational setup & troubleshooting guide: [`README_MOD_SETUP.md`](./README_MOD_SETUP.md)
+- Technical design & offline bridge memory offsets: [`docs/superpowers/specs/2026-12-05-nba2k22-opsi2-crossover-cutscenes-design.md`](./docs/superpowers/specs/2026-12-05-nba2k22-opsi2-crossover-cutscenes-design.md)

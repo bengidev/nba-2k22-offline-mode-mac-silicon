@@ -1,67 +1,67 @@
-# Panduan Setup NBA 2K22 — Opsi 2 (CrossOver Preview 27.0) + Offline Cutscene Bridge
+# NBA 2K22 Setup Guide — Option 2 (CrossOver Preview 27.0) + Offline Cutscene Bridge
 
-Setup ini mengintegrasikan ekosistem **Opsi 2 (Looyh Hook + Plugin Script Pack + NBA 2K22 Tools)** dengan **Companion Proxy DLL (`NBA 2K22/dinput8.dll`)** dan **Web Studio macOS (Zero-WPF)** agar seluruh fitur berikut berjalan offline dan mulus di macOS:
+This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack + NBA 2K22 Tools)** with the **Companion Proxy DLL (`NBA 2K22/dinput8.dll`)** and a **macOS Web Studio (Zero-WPF)** so every core mod feature works smoothly offline on macOS:
 
-1. **MyCAREER Offline Cutscene Bridge** — Menghubungkan mode `CAREEROFFLINE` (`4`) ke subsistem cutscene (`dir_story.vcc`, `StorySceneEnvironment`, `Director2`, `CareerTimeline`) menggunakan hook terbatas *return-address*, menjaga save lokal tetap aman.
-2. **Currency, Atribut & Badge Points** — Mengatur Offline SP (atribut MyCAREER Offline), VC/MT/Tokens global, serta **Badge Upgrade Points** (aman terhadap batas `extra_pool`).
-3. **Kosmetik, Sepatu, Aksesoris & Tato** — Bypass `ValidateClothes` (`0x140be4750`), inject `CAREERMODE_PURCHASED_DATA`, plus folder `mods/` & `Player Editor+` (`F8`).
-4. **Isolasi Bottle Bersama (`Windows 10 Bottle`)** — Override DLL hanya dipasang pada `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]` dan switcher grafis (`dxmt` / `dxvk` / `d3dmetal`) berjalan per-sesi tanpa mengubah setting global bottle.
+1. **MyCAREER Offline Cutscene Bridge** — Connects `CAREEROFFLINE` mode (`4`) to the cutscene engine (`dir_story.vcc`, `StorySceneEnvironment`, `Director2`, `CareerTimeline`) using return-address-scoped hooks while keeping local save storage intact.
+2. **Currency, Attributes & Badge Points** — Live control of Offline SP (MyCAREER Offline upgrades), global VC/MT/Tokens, and **Badge Upgrade Points** (enforcing the `extra_pool` limit safely).
+3. **Cosmetics, Shoes, Accessories & Tattoos** — Runtime bypass of `ValidateClothes` (`0x140be4750`), CRC injection into `CAREERMODE_PURCHASED_DATA`, plus `mods/` asset loading and `Player Editor+` (`F8`).
+4. **Shared Bottle Isolation (`Windows 10 Bottle`)** — DLL overrides apply strictly under `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]`, and the per-session graphics backend flag (`dxmt` / `dxvk` / `d3dmetal`) leaves global bottle settings untouched.
 
 ---
 
-## Cara Menjalankan Harian
+## Daily Usage
 
 ```bash
-# Mode default (DXMT + Auto Backup Save + Web Studio di http://127.0.0.1:22022)
+# Default launch (DXMT + Auto Save Backup + Web Studio at http://127.0.0.1:22022)
 ./scripts/launch_nba2k22.sh
 
-# Jika overlay F8 milik Looyh Hook blank atau crash di DXMT, coba DXVK atau D3DMetal:
+# If the F8 Looyh Hook overlay renders blank or crashes under DXMT, try DXVK or D3DMetal:
 ./scripts/launch_nba2k22.sh --backend dxvk
 ./scripts/launch_nba2k22.sh --backend d3dmetal
 ```
 
-Buka browser macOS ke **http://127.0.0.1:22022** untuk mengontrol SP, VC, Badge Points, Cutscene Bridge, IsPreludeOver, Browser 3.707 StoryScene, dan ValidateClothes secara live.
+Open **http://127.0.0.1:22022** in your macOS browser to manage SP, VC, Badge Points, the Cutscene Bridge, `IsPreludeOver`, the 3,707-Scene StoryScene Browser, and `ValidateClothes` in real time.
 
 ---
 
-## Status & Cara Memasang File Komunitas NLSC (Opsi 2)
+## Installing NLSC Community Mod Files (Option 2)
 
-- **Sudah terpasang:**
-  - **NBA 2K22 Hook v0.0.16** (`NBA 2K22/looyh_dinput8.dll` + `NBA 2K22/NBA2K_Hook.dll` + `NBA 2K22/NBA2K_Hook/`) — otomatis di-chain oleh Companion Bridge `NBA 2K22/dinput8.dll`.
+- **Core components:**
+  - **NBA 2K22 Hook v0.0.16** (`NBA 2K22/looyh_dinput8.dll` + `NBA 2K22/NBA2K_Hook.dll` + `NBA 2K22/NBA2K_Hook/`) — automatically chained by our Companion Bridge `NBA 2K22/dinput8.dll`.
   - **Plugin Script Pack (`Scripts.zip`)** (`NBA 2K22/NBA2K_Hook/Scripts/`: `FreeCamera.lua`, `PlayerEditor+/`, `RosterModding.lua`, `UnlockDebugOptions.lua`).
-  - **NBA 2K22 Tools v1.0.1** (`tools/NBA2K22_Tools/NBA2K22 Tools.exe`) — terverifikasi **Native Win32 C++** (tidak membutuhkan `.NET Framework 4.8` / WPF!).
-- **Opsional tambahan di `nlsc_drop/`:**
-  - Mod *cyberface / shoes / tattoos / rosters / courts / jerseys* dari kategori Download NLSC (`https://forums.nba-live.com/downloads.php?cat=251`), serta alat bantu CLI `./scripts/fetch_nlsc_chrome.mjs` untuk mengecek & mengunduh file bebas CAPTCHA via Chrome lokal.
+  - **NBA 2K22 Tools v1.0.1** (`tools/NBA2K22_Tools/NBA2K22 Tools.exe`) — **Native Win32 C++** (does not require `.NET Framework 4.8` / WPF).
+- **Optional downloads in `nlsc_drop/`:**
+  - Community cyberfaces, shoes, tattoos, rosters, courts, and jerseys from NLSC Downloads (`https://forums.nba-live.com/downloads.php?cat=251`), plus CLI helpers `./scripts/fetch_nlsc_chrome.mjs` and `./scripts/sync_nlsc_content_mods.mjs` to inspect and download non-CAPTCHA files via local Google Chrome.
 
-Untuk menambah arsip/folder baru yang Anda drop ke `nlsc_drop/`, jalankan:
+To install archives or folders dropped into `nlsc_drop/`, run:
 
 ```bash
-./scripts/install_nlsc_mods.sh --dry-run   # Cek tujuan file terlebih dahulu
-./scripts/install_nlsc_mods.sh             # Pasang + otomatis jaga kolisi dinput8/d3d11
+./scripts/install_nlsc_mods.sh --dry-run   # Preview file destinations first
+./scripts/install_nlsc_mods.sh             # Install + protect against dinput8/d3d11 collisions
 ```
 
-Skrip ini otomatis mendeteksi arsip maupun folder ter-ekstrak untuk Hook, Scripts/Plugins, dan Tools (termasuk ekstraksi langsung payload `Setup .exe` tanpa GUI):
-- Bila memakai `d3d11.dll`: ditempatkan berdampingan dan `AppDefaults\NBA2K22.exe` otomatis menambahkan `"d3d11"="native,builtin"`.
-- Bila memakai `dinput8.dll`: Hook disimpan sebagai `NBA 2K22/looyh_dinput8.dll` dan Bridge `dinput8.dll` kita akan me-load Hook serta memverifikasi `NBA2K_Hook.dll` secara otomatis.
+The installer detects Hook, Script/Plugin, and Tool archives or extracted directories (including direct payload extraction from `Setup .exe` installers without launching a GUI):
+- If `d3d11.dll` is present: it is placed side-by-side and `AppDefaults\NBA2K22.exe` automatically adds `"d3d11"="native,builtin"`.
+- If `dinput8.dll` is used by the Hook: the Hook DLL is saved as `NBA 2K22/looyh_dinput8.dll`, and our Bridge `dinput8.dll` automatically loads it and verifies `NBA2K_Hook.dll`.
 
-Untuk menjalankan `NBA 2K22 Tools.exe` pada wineserver yang sama:
+To launch `NBA 2K22 Tools.exe` inside the same CrossOver wineserver:
 ```bash
 ./scripts/launch_tools.sh
 ```
 
 ---
 
-## Catatan & Batasan Jujur Cutscene Offline
+## Honest Offline Cutscene Notes & Limitations
 
-- **Berjalan offline:** Cutscene Pre-Game Entry, SuperTunnel, On-Court Story, Press Conference, Milestone/Endorsement, serta alur Prelude/Draft lokal yang dipicu oleh `dir_story`, `StorySceneEnvironment`, `Director2`, dan `CareerTimeline`.
-- **Tidak terpicu otomatis tanpa server 2K:** Questline NPC online di area *Cancha Del Mar* yang meminta status misi dari server 2K (`SendQuestServerRequest`). Namun seluruh 3.707 aset scene tetap ada di disk dan dapat dipicu secara manual lewat tab **Cutscene Studio** di Web Control Panel.
+- **Works offline:** Pre-game Entry, SuperTunnel, On-Court Story, Press Conferences, Milestone/Endorsement cutscenes, and local Prelude/Draft progression triggered by `dir_story`, `StorySceneEnvironment`, `Director2`, and `CareerTimeline`.
+- **Does not trigger organically without 2K servers:** Online NPC questlines in the *Cancha Del Mar* area that rely on server mission queries (`SendQuestServerRequest`). All 3,707 scene assets are still present on disk and can be manually triggered through the **Cutscene Studio** tab in the Web Control Panel.
 
 ---
 
-## Pemulihan & Keamanan
+## Backup & Recovery
 
-- Backup awal `user.reg`, `cxbottle.conf`, `VideoSettings.cfg`, `NBA2K22.ini`, dan SHA-256 `NBA2K22.exe` tersimpan di `backups/config/initial/`.
-- Untuk memulihkan `user.reg` & `VideoSettings.cfg` ke kondisi awal sebelum modifikasi:
+- Initial backups of `user.reg`, `cxbottle.conf`, `VideoSettings.cfg`, `NBA2K22.ini`, and the `NBA2K22.exe` SHA-256 checksum are stored in `backups/config/initial/`.
+- To restore `user.reg` & `VideoSettings.cfg` to their pre-mod state:
   ```bash
   python3 scripts/configure_crossover.py --restore
   ```

@@ -304,15 +304,15 @@ static uintptr_t GetCareerCurrencyObjPtr(void) {
 static int SetOfflineSP(uint32_t amount, char *msg, size_t msg_sz) {
     uintptr_t obj = GetCareerCurrencyObjPtr();
     if (!obj) {
-        snprintf(msg, msg_sz, "Pointer currency offline belum siap");
+        snprintf(msg, msg_sz, "Offline currency pointer not ready");
         return 0;
     }
     if (amount > 99999999U) amount = 99999999U;
     if (!SafeWriteU32(obj + OFF_CAREER_OFFLINE_SP, amount)) {
-        snprintf(msg, msg_sz, "Alamat Offline SP tidak dapat ditulis");
+        snprintf(msg, msg_sz, "Offline SP address not writable");
         return 0;
     }
-    snprintf(msg, msg_sz, "Offline SP diatur ke %u", amount);
+    snprintf(msg, msg_sz, "Offline SP set to %u", amount);
     return 1;
 }
 
@@ -322,28 +322,28 @@ static int SetOnlineCurrencies(int64_t vc, int64_t mt, int64_t tokens, char *msg
     if (mt >= 0 && SafeWriteI64(ADDR_GLOBAL_VC_ARRAY + 8, mt)) updated++;
     if (tokens >= 0 && SafeWriteI64(ADDR_GLOBAL_VC_ARRAY + 16, tokens)) updated++;
     if (updated == 0) {
-        snprintf(msg, msg_sz, "Array VC global belum dapat ditulis");
+        snprintf(msg, msg_sz, "Global VC array not writable yet");
         return 0;
     }
-    snprintf(msg, msg_sz, "Currency global diperbarui (VC/MT/Tokens)");
+    snprintf(msg, msg_sz, "Global currencies updated (VC/MT/Tokens)");
     return 1;
 }
 
 static int SetBadgePointsSafe(const int cat_pts[4], int extra_per_cat, char *msg, size_t msg_sz) {
     int mode = GetRealGameMode();
     if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
-        snprintf(msg, msg_sz, "Masuk ke save MyCAREER dulu untuk mengubah Badge Points");
+        snprintf(msg, msg_sz, "Enter MyCAREER save first to edit Badge Points");
         return 0;
     }
     uintptr_t cd = GetCareerDataPtr();
     if (!cd || !IsWritablePtr(cd + OFF_CD_BADGE_EARNED, 0x60)) {
-        snprintf(msg, msg_sz, "CAREERMODE_DATA belum aktif");
+        snprintf(msg, msg_sz, "CAREERMODE_DATA not active yet");
         return 0;
     }
     uintptr_t pool_addr = ADDR_USERDATA_MYPLAYER + OFF_UD_EXTRA_BADGE_POOL;
     uint32_t pool_raw = 0;
     if (!SafeReadU32(pool_addr, &pool_raw) || !IsWritablePtr(pool_addr, sizeof(uint32_t))) {
-        snprintf(msg, msg_sz, "USERDATA_MYPLAYER extra badge pool belum siap");
+        snprintf(msg, msg_sz, "USERDATA_MYPLAYER extra badge pool not ready");
         return 0;
     }
 
@@ -379,7 +379,7 @@ static int SetBadgePointsSafe(const int cat_pts[4], int extra_per_cat, char *msg
         SafeWriteU16(cd + OFF_CD_BADGE_EARNED + (size_t)i * 2U, (uint16_t)desired);
     }
 
-    snprintf(msg, msg_sz, "Badge points diatur [%d,%d,%d,%d] (extra=%d, pool=%u)",
+    snprintf(msg, msg_sz, "Badge points set [%d,%d,%d,%d] (extra=%d, pool=%u)",
              cat_pts[0], cat_pts[1], cat_pts[2], cat_pts[3], extra_per_cat, pool_target);
     return 1;
 }
@@ -387,36 +387,36 @@ static int SetBadgePointsSafe(const int cat_pts[4], int extra_per_cat, char *msg
 static int SetPreludeOverFlag(int val, char *msg, size_t msg_sz) {
     int mode = GetRealGameMode();
     if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
-        snprintf(msg, msg_sz, "Masuk ke save MyCAREER dulu untuk mengubah IsPreludeOver");
+        snprintf(msg, msg_sz, "Enter MyCAREER save first to edit IsPreludeOver");
         return 0;
     }
     uintptr_t cd = GetCareerDataPtr();
     if (!cd) {
-        snprintf(msg, msg_sz, "CAREERMODE_DATA belum aktif");
+        snprintf(msg, msg_sz, "CAREERMODE_DATA not active yet");
         return 0;
     }
     uint8_t b = val ? 1 : 0;
     if (!SafeWriteU8(cd + OFF_CD_STORY_DATA + OFF_SD_PRELUDE_OVER, b)) {
-        snprintf(msg, msg_sz, "StoryData+0xc3 tidak dapat ditulis");
+        snprintf(msg, msg_sz, "StoryData+0xc3 not writable");
         return 0;
     }
-    snprintf(msg, msg_sz, "IsPreludeOver diatur ke %u", b);
+    snprintf(msg, msg_sz, "IsPreludeOver set to %u", b);
     return 1;
 }
 
 static int QueueStoryScene(const char *slot, uint32_t scene_id, char *msg, size_t msg_sz) {
     int mode = GetRealGameMode();
     if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
-        snprintf(msg, msg_sz, "Masuk ke save MyCAREER dulu untuk memicu StoryScene");
+        snprintf(msg, msg_sz, "Enter MyCAREER save first to trigger StoryScene");
         return 0;
     }
     if (scene_id == 0 || scene_id > STORY_SCENE_MAX_ID) {
-        snprintf(msg, msg_sz, "Scene ID harus di antara 1..%u", (unsigned)STORY_SCENE_MAX_ID);
+        snprintf(msg, msg_sz, "Scene ID must be between 1..%u", (unsigned)STORY_SCENE_MAX_ID);
         return 0;
     }
     uintptr_t cd = GetCareerDataPtr();
     if (!cd) {
-        snprintf(msg, msg_sz, "CAREERMODE_DATA belum aktif");
+        snprintf(msg, msg_sz, "CAREERMODE_DATA not active yet");
         return 0;
     }
     uintptr_t off = OFF_SD_QUEUED_SCENE;
@@ -429,47 +429,47 @@ static int QueueStoryScene(const char *slot, uint32_t scene_id, char *msg, size_
         label = "pregame";
     }
     if (!SafeWriteU32(cd + OFF_CD_STORY_DATA + off, scene_id)) {
-        snprintf(msg, msg_sz, "Slot scene StoryData tidak dapat ditulis");
+        snprintf(msg, msg_sz, "StoryData scene slot not writable");
         return 0;
     }
-    snprintf(msg, msg_sz, "Scene %u masuk antrean slot %s", (unsigned)scene_id, label);
+    snprintf(msg, msg_sz, "Scene %u queued into slot %s", (unsigned)scene_id, label);
     return 1;
 }
 
 static int AddPurchasedItemCrc(uint32_t category, uint32_t crc, char *msg, size_t msg_sz) {
     int mode = GetRealGameMode();
     if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
-        snprintf(msg, msg_sz, "Masuk ke save MyCAREER dulu untuk AddPurchased");
+        snprintf(msg, msg_sz, "Enter MyCAREER save first for AddPurchased");
         return 0;
     }
     if (category >= PURCHASED_MAX_CATS || crc == 0) {
-        snprintf(msg, msg_sz, "Kategori (0..%d) atau CRC (nonzero) tidak valid", PURCHASED_MAX_CATS - 1);
+        snprintf(msg, msg_sz, "Invalid category (0..%d) or CRC (nonzero)", PURCHASED_MAX_CATS - 1);
         return 0;
     }
     uintptr_t cd = GetCareerDataPtr();
     if (!cd) {
-        snprintf(msg, msg_sz, "CAREERMODE_DATA belum aktif");
+        snprintf(msg, msg_sz, "CAREERMODE_DATA not active yet");
         return 0;
     }
     uintptr_t arr = cd + OFF_CD_PURCHASED_BASE + (uintptr_t)category * PURCHASED_CAT_STRIDE;
     if (!IsWritablePtr(arr, PURCHASED_CAT_SLOTS * sizeof(uint32_t))) {
-        snprintf(msg, msg_sz, "Array Purchased cat=%u tidak dapat ditulis", (unsigned)category);
+        snprintf(msg, msg_sz, "Purchased array cat=%u not writable", (unsigned)category);
         return 0;
     }
     for (int i = 0; i < PURCHASED_CAT_SLOTS; i++) {
         uint32_t cur = 0;
         SafeReadU32(arr + (size_t)i * 4U, &cur);
         if (cur == crc) {
-            snprintf(msg, msg_sz, "CRC 0x%08X sudah ada di kategori %u slot %d", (unsigned)crc, (unsigned)category, i);
+            snprintf(msg, msg_sz, "CRC 0x%08X already exists in category %u slot %d", (unsigned)crc, (unsigned)category, i);
             return 1;
         }
         if (cur == 0) {
             SafeWriteU32(arr + (size_t)i * 4U, crc);
-            snprintf(msg, msg_sz, "CRC 0x%08X ditambahkan ke kategori %u slot %d", (unsigned)crc, (unsigned)category, i);
+            snprintf(msg, msg_sz, "CRC 0x%08X added to category %u slot %d", (unsigned)crc, (unsigned)category, i);
             return 1;
         }
     }
-    snprintf(msg, msg_sz, "Kategori %u penuh (%d slot)", (unsigned)category, PURCHASED_CAT_SLOTS);
+    snprintf(msg, msg_sz, "Category %u is full (%d slots)", (unsigned)category, PURCHASED_CAT_SLOTS);
     return 0;
 }
 
@@ -594,7 +594,7 @@ static void ProcessPendingCommand(void) {
 
     char action[64] = {0};
     if (!JsonGetStr(txt, "action", action, sizeof(action))) {
-        snprintf(g_last_status, sizeof(g_last_status), "cmd seq %lld: action hilang", (long long)seq);
+        snprintf(g_last_status, sizeof(g_last_status), "cmd seq %lld: missing action", (long long)seq);
         free(txt);
         return;
     }
@@ -613,7 +613,7 @@ static void ProcessPendingCommand(void) {
         if (JsonGetI64(txt, "freeze_vc_val", &v) && v >= 0) g_cfg.freeze_vc_val = v;
         if (JsonGetI64(txt, "auto_max_badges", &v)) g_cfg.auto_max_badges = (v != 0);
         SaveBridgeConfig();
-        snprintf(msg, sizeof(msg), "Konfigurasi diperbarui");
+        snprintf(msg, sizeof(msg), "Configuration updated");
     } else if (strcmp(action, "set_sp") == 0) {
         int64_t amt = 9999999LL;
         JsonGetI64(txt, "amount", &amt);
@@ -669,7 +669,7 @@ static void ProcessPendingCommand(void) {
         JsonGetI64(txt, "crc", &crc);
         AddPurchasedItemCrc((uint32_t)cat, (uint32_t)crc, msg, sizeof(msg));
     } else {
-        snprintf(msg, sizeof(msg), "Action tidak dikenal: %s", action);
+        snprintf(msg, sizeof(msg), "Unknown action: %s", action);
     }
 
     snprintf(g_last_status, sizeof(g_last_status), "%s", msg);
@@ -885,9 +885,9 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     }
 
     if (g_hook_gamemode_ok) {
-        snprintf(g_last_status, sizeof(g_last_status), "Bridge aktif (Cutscene Hook OK)");
+        snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene Hook OK)");
     } else {
-        snprintf(g_last_status, sizeof(g_last_status), "Bridge berjalan, hook gagal verifikasi");
+        snprintf(g_last_status, sizeof(g_last_status), "Bridge running, hook verification failed");
     }
 
     /* Fast-forward cmd seq if cmd.json already existed from before launch?

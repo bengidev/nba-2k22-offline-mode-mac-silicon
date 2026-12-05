@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""macOS Web Control Panel (Zero-WPF) for NBA 2K22 Opsi 2 + Offline Cutscene Bridge."""
+"""macOS Web Control Panel (Zero-WPF) for NBA 2K22 Option 2 + Offline Cutscene Bridge."""
 
 from __future__ import annotations
 
@@ -225,20 +225,20 @@ def apply_offline_cfg_if_needed(payload: dict[str, Any], bridge_alive: bool) -> 
 
 def read_log_tail(max_lines: int = 80) -> str:
     if not LOG_PATH.exists():
-        return "(bridge.log belum ada — jalankan NBA2K22.exe terlebih dahulu)"
+        return "(bridge.log not found yet — launch NBA2K22.exe first)"
     try:
         lines = LOG_PATH.read_text(encoding="utf-8", errors="ignore").splitlines()
         return "\n".join(lines[-max_lines:])
     except Exception as exc:
-        return f"Gagal membaca log: {exc}"
+        return f"Failed to read log: {exc}"
 
 
 HTML_PAGE = r"""<!doctype html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>NBA 2K22 Studio — Offline MyCAREER, Cutscene & Opsi 2 (macOS)</title>
+  <title>NBA 2K22 Studio — Offline MyCAREER, Cutscenes & Option 2 (macOS)</title>
   <style>
     :root {
       --bg: #0c1017;
@@ -348,8 +348,8 @@ HTML_PAGE = r"""<!doctype html>
 <body>
 <header>
   <div class="brand">
-    <h1>NBA 2K22 Studio — Offline MyCAREER, Cutscene Bridge & Opsi 2</h1>
-    <p>Panel kontrol macOS (Zero-WPF) untuk CrossOver Preview 27.0 • IPC Atomik ke <code>dinput8.dll</code></p>
+    <h1>NBA 2K22 Studio — Offline MyCAREER, Cutscene Bridge & Option 2</h1>
+    <p>macOS Control Panel (Zero-WPF) for CrossOver Preview 27.0 • Atomic IPC to <code>dinput8.dll</code></p>
   </div>
   <div class="status-row">
     <span id="pillBridge" class="pill off">Bridge: Offline</span>
@@ -362,7 +362,7 @@ HTML_PAGE = r"""<!doctype html>
   <button class="active" data-tab="tabDash">1. Dashboard & Quick Max</button>
   <button data-tab="tabCurrency">2. Currency, Attributes & Badges</button>
   <button data-tab="tabCutscenes">3. Cutscene Studio (Offline)</button>
-  <button data-tab="tabCosmetics">4. Kosmetik, Sepatu & Tato</button>
+  <button data-tab="tabCosmetics">4. Cosmetics, Shoes & Tattoos</button>
   <button data-tab="tabMods">5. Mod Manager & NLSC Setup</button>
 </nav>
 
@@ -371,35 +371,35 @@ HTML_PAGE = r"""<!doctype html>
   <section id="tabDash" class="tab-pane active">
     <div class="grid">
       <div class="card">
-        <h2>Status Live Game</h2>
+        <h2>Live Game Status</h2>
         <div class="grid" style="grid-template-columns:1fr 1fr;gap:10px;">
-          <div class="stat-box"><div class="stat-label">Offline SP (Atribut)</div><div id="statSP" class="stat-val">-</div></div>
-          <div class="stat-box"><div class="stat-label">VC Global</div><div id="statVC" class="stat-val">-</div></div>
+          <div class="stat-box"><div class="stat-label">Offline SP (Attributes)</div><div id="statSP" class="stat-val">-</div></div>
+          <div class="stat-box"><div class="stat-label">Global VC</div><div id="statVC" class="stat-val">-</div></div>
           <div class="stat-box"><div class="stat-label">Badge Points (F/S/P/D)</div><div id="statBadges" class="stat-val" style="font-size:15px;">-</div></div>
           <div class="stat-box"><div class="stat-label">Cutscene Hits</div><div id="statHits" class="stat-val">-</div></div>
         </div>
-        <p id="lastStatusText" class="hint" style="margin-top:10px;">Status terakhir: -</p>
+        <p id="lastStatusText" class="hint" style="margin-top:10px;">Last status: -</p>
       </div>
 
       <div class="card">
-        <h2>Aksi Cepat & Keamanan Save</h2>
-        <p class="hint">Maksimalkan SP atribut, VC, MT, Tokens, Badge Upgrade Points (bila sedang masuk save MyCAREER), aktifkan Cutscene Bridge dan bypass ValidateClothes dalam 1 klik.</p>
+        <h2>Quick Actions & Save Safety</h2>
+        <p class="hint">Maximize attribute SP, VC, MT, Tokens, Badge Upgrade Points (while a MyCAREER save is loaded), and enable the Cutscene Bridge plus ValidateClothes bypass in 1 click.</p>
         <div class="row">
-          <button class="btn primary" onclick="sendCmd({action:'max_all'})">Maksimalkan Semua</button>
-          <button class="btn good" onclick="backupSaves()">Backup Save Sekarang</button>
+          <button class="btn primary" onclick="sendCmd({action:'max_all'})">Max All</button>
+          <button class="btn good" onclick="backupSaves()">Backup Saves Now</button>
         </div>
         <div class="banner" style="margin-top:8px;">
-          <strong>Tips MyCAREER Offline:</strong> Pengubahan <em>SP / VC / Toggle Cutscene</em> bisa disetel kapan saja. Pengubahan <em>Badge Upgrade Points</em>, <em>IsPreludeOver</em>, dan <em>StoryScene Trigger</em> aktif setelah save MyCAREER dimuat.
+          <strong>MyCAREER Offline Tips:</strong> <em>SP / VC / Cutscene Toggle</em> can be adjusted anytime. <em>Badge Upgrade Points</em>, <em>IsPreludeOver</em>, and <em>StoryScene Trigger</em> become writable once a MyCAREER save is loaded.
         </div>
       </div>
     </div>
 
     <div class="card">
       <div class="row" style="justify-content:space-between;">
-        <h2 style="margin:0;">Log Runtime Companion DLL (<code>bridge.log</code>)</h2>
+        <h2 style="margin:0;">Companion DLL Runtime Log (<code>bridge.log</code>)</h2>
         <button class="btn" onclick="refreshLog()">Refresh Log</button>
       </div>
-      <pre id="logBox" class="logbox">Memuat log...</pre>
+      <pre id="logBox" class="logbox">Loading log...</pre>
     </div>
   </section>
 
@@ -407,49 +407,49 @@ HTML_PAGE = r"""<!doctype html>
   <section id="tabCurrency" class="tab-pane">
     <div class="grid">
       <div class="card">
-        <h2>Offline MyCAREER SP (Upgrade Atribut)</h2>
-        <p class="hint">Mengubah saldo SP lokal pada <code>CareerMode_GetCurrency (0x14632b478 + 0x469b58)</code> untuk membeli upgrade atribut MyPLAYER di MyCAREER Offline.</p>
+        <h2>Offline MyCAREER SP (Attribute Upgrades)</h2>
+        <p class="hint">Modifies local SP balance at <code>CareerMode_GetCurrency (0x14632b478 + 0x469b58)</code> to purchase MyPLAYER attribute upgrades in MyCAREER Offline.</p>
         <div class="row">
-          <label class="field">Jumlah SP <input id="inSP" type="number" min="0" max="99999999" value="9999999" /></label>
+          <label class="field">SP Amount <input id="inSP" type="number" min="0" max="99999999" value="9999999" /></label>
         </div>
         <div class="row">
           <button class="btn primary" onclick="sendCmd({action:'set_sp', amount:+val('inSP')})">Set Offline SP</button>
-          <button class="btn secondary" onclick="setVal('inSP',9999999); sendCmd({action:'set_sp', amount:9999999})">Max 9.999.999</button>
+          <button class="btn secondary" onclick="setVal('inSP',9999999); sendCmd({action:'set_sp', amount:9999999})">Max 9,999,999</button>
         </div>
-        <label class="toggle"><input id="chkFreezeSP" type="checkbox" onchange="saveConfig()" /> Lock / Freeze SP otomatis</label>
+        <label class="toggle"><input id="chkFreezeSP" type="checkbox" onchange="saveConfig()" /> Auto Lock / Freeze SP</label>
       </div>
 
       <div class="card">
-        <h2>Currency Global (VC / MT / Tokens)</h2>
-        <p class="hint">Menulis langsung ke array global <code>0x14648db08</code> (<code>VC</code>, <code>MyTEAM MT</code>, <code>Tokens</code>).</p>
+        <h2>Global Currency (VC / MT / Tokens)</h2>
+        <p class="hint">Writes directly to the global array <code>0x14648db08</code> (<code>VC</code>, <code>MyTEAM MT</code>, <code>Tokens</code>).</p>
         <div class="row">
           <label class="field">VC <input id="inVC" type="number" min="0" value="9999999" /></label>
           <label class="field">MT <input id="inMT" type="number" min="0" value="9999999" /></label>
           <label class="field">Tokens <input id="inTokens" type="number" min="0" value="9999" /></label>
         </div>
         <div class="row">
-          <button class="btn primary" onclick="sendCmd({action:'set_vc', vc:+val('inVC'), mt:+val('inMT'), tokens:+val('inTokens')})">Terapkan VC / MT / Tokens</button>
+          <button class="btn primary" onclick="sendCmd({action:'set_vc', vc:+val('inVC'), mt:+val('inMT'), tokens:+val('inTokens')})">Apply VC / MT / Tokens</button>
         </div>
-        <label class="toggle"><input id="chkFreezeVC" type="checkbox" onchange="saveConfig()" /> Lock / Freeze VC otomatis</label>
+        <label class="toggle"><input id="chkFreezeVC" type="checkbox" onchange="saveConfig()" /> Auto Lock / Freeze VC</label>
       </div>
     </div>
 
     <div class="card">
       <h2>Badge Upgrade Points (MyCAREER)</h2>
-      <p class="hint">Menulis <code>earned_badge_pts</code> (+0x17a64) & <code>extra_badge_pts</code> (+0x17a9c) sambil menyinkronkan pool 8-bit <code>USERDATA_MYPLAYER+0x2822c</code> agar invarian game tetap aman (<code>earned &gt;= extra</code> &amp; <code>sum(extra) &lt;= pool</code>). Catatan: harus sedang memuat save MyCAREER.</p>
+      <p class="hint">Updates <code>earned_badge_pts</code> (+0x17a64) &amp; <code>extra_badge_pts</code> (+0x17a9c) while syncing the 8-bit <code>USERDATA_MYPLAYER+0x2822c</code> pool to preserve game invariants (<code>earned &gt;= extra</code> &amp; <code>sum(extra) &lt;= pool</code>). Note: requires an active MyCAREER save.</p>
       <div class="row">
         <label class="field">Finishing <input id="inB0" type="number" min="0" max="200" value="60" /></label>
         <label class="field">Shooting <input id="inB1" type="number" min="0" max="200" value="60" /></label>
         <label class="field">Playmaking <input id="inB2" type="number" min="0" max="200" value="60" /></label>
         <label class="field">Defense/Reb <input id="inB3" type="number" min="0" max="200" value="60" /></label>
-        <label class="field">Extra / Kat (0..60) <input id="inBExtra" type="number" min="0" max="60" value="40" /></label>
+        <label class="field">Extra / Cat (0..60) <input id="inBExtra" type="number" min="0" max="60" value="40" /></label>
       </div>
       <div class="row">
-        <button class="btn primary" onclick="applyBadges()">Terapkan Badge Points</button>
+        <button class="btn primary" onclick="applyBadges()">Apply Badge Points</button>
         <button class="btn secondary" onclick="maxBadges()">Max Default (60 / Extra 40)</button>
-        <label class="toggle"><input id="chkAutoBadges" type="checkbox" onchange="saveConfig()" /> Jaga tetap Max selama sesi MyCAREER</label>
+        <label class="toggle"><input id="chkAutoBadges" type="checkbox" onchange="saveConfig()" /> Keep at Max during MyCAREER session</label>
       </div>
-      <p id="badgeLiveInfo" class="hint">Status live badge: menunggu save MyCAREER...</p>
+      <p id="badgeLiveInfo" class="hint">Live badge status: waiting for MyCAREER save...</p>
     </div>
   </section>
 
@@ -458,10 +458,10 @@ HTML_PAGE = r"""<!doctype html>
     <div class="grid">
       <div class="card">
         <h2>Cutscene Bridge (MyCAREER Offline Mode 4 → 3)</h2>
-        <p class="hint">Mengembalikan mode <code>3</code> khusus untuk pemanggil di <code>dir_story.vcc</code>, <code>StorySceneEnvironment</code>, <code>Director2</code>, dan <code>CareerTimeline</code> sambil menjaga sisa game & save lokal tetap di mode <code>4</code>.</p>
+        <p class="hint">Returns mode <code>3</code> exclusively to callers inside <code>dir_story.vcc</code>, <code>StorySceneEnvironment</code>, <code>Director2</code>, and <code>CareerTimeline</code> while keeping the rest of the game and local saves in mode <code>4</code>.</p>
         <label class="toggle" style="margin-bottom:12px;">
           <input id="chkCutsceneBridge" type="checkbox" onchange="saveConfig()" />
-          <strong>Aktifkan Offline Cutscene Bridge</strong>
+          <strong>Enable Offline Cutscene Bridge</strong>
         </label>
         <div class="grid" style="grid-template-columns:1fr 1fr;gap:8px;">
           <div class="stat-box"><div class="stat-label">dir_story.vcc</div><div id="hitDirStory" class="stat-val">0</div></div>
@@ -473,24 +473,24 @@ HTML_PAGE = r"""<!doctype html>
       </div>
 
       <div class="card">
-        <h2>Kontrol StoryData & Prelude Flag</h2>
-        <p class="hint"><code>IsPreludeOver</code> (<code>StoryData + 0xc3</code>) menentukan apakah alur cerita/prelude masih berjalan. Antrean scene lokal juga dapat dipantau di sini.</p>
+        <h2>StoryData &amp; Prelude Flag Controls</h2>
+        <p class="hint"><code>IsPreludeOver</code> (<code>StoryData + 0xc3</code>) controls whether the story/prelude progression remains active. Queued local scene slots can also be monitored here.</p>
         <div class="row">
-          <button class="btn secondary" onclick="sendCmd({action:'set_prelude_over', value:0})">Set IsPreludeOver = 0 (Aktifkan Story)</button>
-          <button class="btn" onclick="sendCmd({action:'set_prelude_over', value:1})">Set IsPreludeOver = 1 (Selesai)</button>
+          <button class="btn secondary" onclick="sendCmd({action:'set_prelude_over', value:0})">Set IsPreludeOver = 0 (Enable Story)</button>
+          <button class="btn" onclick="sendCmd({action:'set_prelude_over', value:1})">Set IsPreludeOver = 1 (Finished)</button>
         </div>
-        <div id="storyStateInfo" class="stat-box" style="font-size:12.5px;">StoryData: belum aktif</div>
+        <div id="storyStateInfo" class="stat-box" style="font-size:12.5px;">StoryData: not active</div>
         <div class="banner" style="margin-top:10px;">
-          <strong>Batasan Jujur:</strong> Pre-Game, SuperTunnel, On-Court Story, Press Conference, Milestone/Endorsement & scene lokal <code>Director2</code> terpicu otomatis secara offline. Quest NPC area <em>Cancha Del Mar</em> yang meminta state server 2K tidak terpicu otomatis, tetapi semua 3.707 scene-nya ada di katalog sebelah dan dapat dipicu manual.
+          <strong>Honest Scope:</strong> Pre-Game, SuperTunnel, On-Court Story, Press Conferences, Milestone/Endorsement scenes, and local <code>Director2</code> scenes trigger automatically offline. Online NPC questlines in <em>Cancha Del Mar</em> that query 2K servers do not fire organically, though all 3,707 scene assets are browsable and manually triggerable below.
         </div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Pemicu & Browser 3.707 StoryScene</h2>
+      <h2>Trigger &amp; Browse 3,707 StoryScenes</h2>
       <div class="row">
         <label class="field" style="max-width:150px;">Scene ID (1..3707) <input id="inSceneId" type="number" min="1" max="3707" value="238" /></label>
-        <label class="field" style="max-width:190px;">Slot Target
+        <label class="field" style="max-width:190px;">Target Slot
           <select id="inSceneSlot">
             <option value="story">Queued Story (+0x5dac)</option>
             <option value="oncourt">On-Court (+0x5da4)</option>
@@ -498,18 +498,18 @@ HTML_PAGE = r"""<!doctype html>
           </select>
         </label>
         <div style="align-self:flex-end;">
-          <button class="btn primary" onclick="triggerScene(+val('inSceneId'))">Antrekan Scene ID</button>
+          <button class="btn primary" onclick="triggerScene(+val('inSceneId'))">Queue Scene ID</button>
         </div>
       </div>
       <div class="row">
-        <label class="field">Cari Nama Scene <input id="sceneSearch" type="text" placeholder="Ketik contoh: DRAFT, FINAL, PRC, AGENT, TUNNEL..." oninput="renderScenes()" /></label>
-        <label class="field" style="max-width:220px;">Filter Kategori
+        <label class="field">Search Scene Name <input id="sceneSearch" type="text" placeholder="Type e.g.: DRAFT, FINAL, PRC, AGENT, TUNNEL..." oninput="renderScenes()" /></label>
+        <label class="field" style="max-width:220px;">Filter Category
           <select id="sceneCat" onchange="renderScenes()">
-            <option value="">Semua Kategori</option>
+            <option value="">All Categories</option>
           </select>
         </label>
       </div>
-      <div id="sceneList" class="scene-list">Memuat katalog scene...</div>
+      <div id="sceneList" class="scene-list">Loading scene catalog...</div>
     </div>
   </section>
 
@@ -517,32 +517,32 @@ HTML_PAGE = r"""<!doctype html>
   <section id="tabCosmetics" class="tab-pane">
     <div class="grid">
       <div class="card">
-        <h2>Bypass Validasi Pakaian & Sepatu Offline</h2>
-        <p class="hint">Mematikan <code>USERDATA_MYPLAYER::ValidateClothes</code> (<code>0x140be4750</code>) saat aktif agar game tidak mereset sepatu, aksesoris, jersey, atau item mod yang belum terdaftar di server online 2K.</p>
+        <h2>Offline Clothing &amp; Shoe Validation Bypass</h2>
+        <p class="hint">Disables <code>USERDATA_MYPLAYER::ValidateClothes</code> (<code>0x140be4750</code>) so the game does not reset unpurchased or modded shoes, accessories, jerseys, or tattoos lacking an online 2K inventory record.</p>
         <label class="toggle">
           <input id="chkBypassClothes" type="checkbox" onchange="saveConfig()" />
-          <strong>Aktifkan Bypass ValidateClothes</strong>
+          <strong>Enable ValidateClothes Bypass</strong>
         </label>
-        <p id="clothesStatus" class="hint" style="margin-top:8px;">Status patch runtime: -</p>
+        <p id="clothesStatus" class="hint" style="margin-top:8px;">Runtime patch status: -</p>
       </div>
 
       <div class="card">
-        <h2>Tambahkan Item Purchased CRC (<code>cd + 0x924</code>)</h2>
-        <p class="hint">Menyuntikkan CRC32 item ke tabel <code>CAREERMODE_PURCHASED_DATA</code> lokal (maks 64 slot per kategori).</p>
+        <h2>Add Purchased Item CRC (<code>cd + 0x924</code>)</h2>
+        <p class="hint">Injects an item CRC32 into local <code>CAREERMODE_PURCHASED_DATA</code> slots (up to 64 slots per category).</p>
         <div class="row">
-          <label class="field">Kategori (0..31) <input id="inPurCat" type="number" min="0" max="31" value="0" /></label>
+          <label class="field">Category (0..31) <input id="inPurCat" type="number" min="0" max="31" value="0" /></label>
           <label class="field">Item CRC (hex/dec) <input id="inPurCrc" type="text" placeholder="0x1234ABCD" /></label>
         </div>
-        <button class="btn secondary" onclick="addPurchasedCrc()">Tambahkan ke Purchased</button>
+        <button class="btn secondary" onclick="addPurchasedCrc()">Add to Purchased</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>Integrasi Lengkap Aksesoris, Sepatu & Tato (Opsi 2)</h2>
+      <h2>Full Accessories, Shoes &amp; Tattoos Integration (Option 2)</h2>
       <ul class="checklist">
-        <li><span>1. <strong>Player Editor+ (Looyh Plugin Script Pack)</strong></span><span>Buka di game dengan <code>F8</code> → edit headband, arm/leg sleeves, compression gear, merek sepatu bebas</span></li>
-        <li><span>2. <strong>NBA 2K22 Tools (Eksternal, same wineserver)</strong></span><span>Tab Player Appearance / Accessories / Tattoos / Shoes untuk assign model & ID sepatu/tato secara penuh</span></li>
-        <li><span>3. <strong>Folder <code>NBA 2K22/mods/</code> (Looyh Hook)</strong></span><span>Taruh pack sepatu custom, tato HD, face texture (IFF) tanpa mengubah arsip <code>0A..3N</code> asli</span></li>
+        <li><span>1. <strong>Player Editor+ (Looyh Plugin Script Pack)</strong></span><span>Open in-game with <code>F8</code> → edit headbands, arm/leg sleeves, compression gear, and custom shoes freely</span></li>
+        <li><span>2. <strong>NBA 2K22 Tools (External, same wineserver)</strong></span><span>Use Player Appearance / Accessories / Tattoos / Shoes tabs to assign full 3D models &amp; IDs</span></li>
+        <li><span>3. <strong>Folder <code>NBA 2K22/mods/</code> (Looyh Hook)</strong></span><span>Place custom shoes, HD tattoos, and cyberface/jersey IFF packs without altering base <code>0A..3N</code> archives</span></li>
       </ul>
     </div>
   </section>
@@ -551,22 +551,22 @@ HTML_PAGE = r"""<!doctype html>
   <section id="tabMods" class="tab-pane">
     <div class="grid">
       <div class="card">
-        <h2>Checklist Komponen Opsi 2 & CrossOver</h2>
-        <ul id="envChecklist" class="checklist"><li>Memuat status...</li></ul>
+        <h2>Option 2 &amp; CrossOver Component Checklist</h2>
+        <ul id="envChecklist" class="checklist"><li>Loading status...</li></ul>
       </div>
 
       <div class="card">
-        <h2>Panduan Drop File Komunitas NLSC</h2>
-        <p class="hint">Unduh arsip resmi Looyh lewat browser macOS lalu taruh file <code>.zip</code> / <code>.exe</code> ke folder <code>nlsc_drop/</code>:</p>
+        <h2>NLSC Community Drop &amp; Sync Guide</h2>
+        <p class="hint">Download official Looyh archives via your macOS browser into <code>nlsc_drop/</code>, or run <code>fetch_nlsc_chrome.mjs</code>, then execute:</p>
         <ul class="checklist">
-          <li><span><strong>NBA 2K22 Hook v0.0.16</strong> (<code>NBA2K22_Hook_V0.0.16.zip</code>)</span><span>NLSC Downloads / Forum <code>t=112894</code></span></li>
+          <li><span><strong>NBA 2K22 Hook v0.0.16</strong> (<code>NBA2K22_Hook_V0.0.16.zip</code>)</span><span>NLSC Downloads / Thread <code>t=112894</code></span></li>
           <li><span><strong>Plugin Script Pack v1.0</strong> (<code>Scripts.zip</code>)</span><span>NLSC NBA 2K22 Modding Thread</span></li>
-          <li><span><strong>NBA 2K22 Tools v1.0.1</strong> (<code>NBA2K22_Tools_Setup_V1.0.1.exe</code>)</span><span>NLSC Category 253 (Opsional jika pakai Web Studio ini)</span></li>
+          <li><span><strong>NBA 2K22 Tools v1.0.1</strong> (<code>NBA2K22_Tools_Setup_V1.0.1.exe</code>)</span><span>NLSC Category 253 (Optional with Web Studio)</span></li>
         </ul>
-        <p class="hint" style="margin-top:10px;">Setelah menaruh file di <code>nlsc_drop/</code>, jalankan di Terminal:</p>
+        <p class="hint" style="margin-top:10px;">After placing archives into <code>nlsc_drop/</code>, run in Terminal:</p>
         <pre class="logbox" style="max-height:140px;">./scripts/install_nlsc_mods.sh
 ./scripts/launch_nba2k22.sh --backend dxmt
-# Jika overlay F8 tidak muncul / blank di DXMT:
+# If the F8 overlay renders blank under DXMT:
 ./scripts/launch_nba2k22.sh --backend dxvk</pre>
       </div>
     </div>
@@ -613,7 +613,7 @@ async function sendCmd(payload) {
       body: JSON.stringify(payload)
     });
     const d = await r.json();
-    showToast(d.message || "Perintah dikirim");
+    showToast(d.message || "Command sent");
     setTimeout(pollState, 300);
   } catch (e) {
     showToast("Error: " + e);
@@ -657,7 +657,7 @@ function triggerScene(id) {
 function addPurchasedCrc() {
   const raw = val("inPurCrc").trim();
   const parsed = raw.startsWith("0x") || raw.startsWith("0X") ? parseInt(raw, 16) : parseInt(raw, 10);
-  if (!parsed || Number.isNaN(parsed)) { showToast("CRC tidak valid"); return; }
+  if (!parsed || Number.isNaN(parsed)) { showToast("Invalid CRC value"); return; }
   sendCmd({ action: "add_purchased_crc", category: +val("inPurCat"), crc: parsed >>> 0 });
 }
 
@@ -665,9 +665,9 @@ async function backupSaves() {
   try {
     const r = await fetch("/api/backup", { method: "POST" });
     const d = await r.json();
-    showToast(d.ok ? ("Backup selesai: " + d.output) : ("Backup gagal: " + d.error));
+    showToast(d.ok ? ("Backup completed: " + d.output) : ("Backup failed: " + d.error));
   } catch (e) {
-    showToast("Gagal backup: " + e);
+    showToast("Backup failed: " + e);
   }
 }
 
@@ -676,10 +676,10 @@ function modeName(m) {
   if (m === 3) return "3 (MYCAREER Online)";
   if (m === 4) return "4 (CAREEROFFLINE)";
   if (m === 5) return "5 (MYTEAM)";
-  return m ? String(m) : "Menu / Belum Masuk Mode";
+  return m ? String(m) : "Menu / No Mode Active";
 }
 
-function yesNo(v, okLabel="Aktif", noLabel="Belum Ada") {
+function yesNo(v, okLabel="Active", noLabel="Missing") {
   return v ? `<span style="color:#86efac;">${okLabel}</span>` : `<span style="color:#fca5a5;">${noLabel}</span>`;
 }
 
@@ -693,12 +693,12 @@ async function pollState() {
     const env = d.env || {};
 
     const pBridge = document.getElementById("pillBridge");
-    pBridge.textContent = alive ? `Bridge: Live (PID ${st.pid || "?"})` : "Bridge: Game Belum Berjalan";
+    pBridge.textContent = alive ? `Bridge: Live (PID ${st.pid || "?"})` : "Bridge: Game Not Running";
     pBridge.className = "pill " + (alive ? "ok" : "off");
 
     document.getElementById("pillMode").textContent = "Mode: " + modeName(st.real_mode);
     const pHook = document.getElementById("pillHook");
-    pHook.textContent = "Cutscene Hook: " + (st.hook_gamemode_ok ? "Terpasang" : (alive ? "Error" : "Siap"));
+    pHook.textContent = "Cutscene Hook: " + (st.hook_gamemode_ok ? "Installed" : (alive ? "Error" : "Ready"));
     pHook.className = "pill " + (st.hook_gamemode_ok ? "ok" : "info");
 
     document.getElementById("chkCutsceneBridge").checked = !!cfg.cutscene_bridge;
@@ -718,7 +718,7 @@ async function pollState() {
         `Live Badge Earned: [${bg.earned.join(", ")}] | Extra: [${bg.extra.join(", ")}] | Extra Pool: ${bg.extra_pool}`;
     } else {
       document.getElementById("statBadges").textContent = "-";
-      document.getElementById("badgeLiveInfo").textContent = "Status live badge: masuk ke save MyCAREER untuk membaca/mengubah.";
+      document.getElementById("badgeLiveInfo").textContent = "Live badge status: load a MyCAREER save to read/modify.";
     }
 
     const sy = st.story || {};
@@ -731,23 +731,24 @@ async function pollState() {
     document.getElementById("lastCutsceneRa").textContent = "Last intercepted RA: " + (sy.last_cutscene_ra || "-");
     document.getElementById("storyStateInfo").textContent = sy.valid
       ? `IsPreludeOver=${sy.prelude_over} | OnCourt=${sy.oncourt_scene} | PreGame=${sy.pregame_scene} | QueuedStory=${sy.queued_scene}`
-      : "StoryData belum aktif (muat save MyCAREER terlebih dahulu)";
+      : "StoryData not active yet (load a MyCAREER save first)";
 
-    document.getElementById("lastStatusText").textContent = "Status terakhir: " + (st.last_status || "-");
+    document.getElementById("lastStatusText").textContent = "Last status: " + (st.last_status || "-");
     document.getElementById("clothesStatus").textContent =
-      `Signature ValidateClothes: ${st.sig_validate_clothes_ok ? "Terverifikasi" : "Menunggu Game"} | Bypass aktif: ${st.validate_clothes_bypassed ? "Ya" : "Tidak"}`;
+      `ValidateClothes Signature: ${st.sig_validate_clothes_ok ? "Verified" : "Waiting for Game"} | Bypass active: ${st.validate_clothes_bypassed ? "Yes" : "No"}`;
 
     const ur = env.user_reg || {};
-    const liveHook = st.nba2k_hook_loaded ? " • LIVE TERMUAT" : "";
+    const liveHook = st.nba2k_hook_loaded ? " • LIVE LOADED" : "";
+    const packCount = (env.mod_packs || []).length;
     document.getElementById("envChecklist").innerHTML = [
-      `<li><span>Companion Proxy DLL (<code>NBA 2K22/dinput8.dll</code>)</span><span>${yesNo(env.companion_dinput8, "Terpasang")}</span></li>`,
-      `<li><span>Looyh Hook Loader + Core (<code>NBA2K_Hook.dll</code>)</span><span>${yesNo((env.hook_d3d11 || env.hook_chained_dinput8) && env.nba2k_hook_dll, (env.hook_d3d11 ? "d3d11.dll" : "looyh_dinput8.dll") + " + Hook" + liveHook, "Menunggu drop NLSC")}</span></li>`,
-      `<li><span>Folder <code>NBA2K_Hook</code> (Plugins &amp; Scripts)</span><span>${yesNo(env.hook_folder, (env.plugin_files||[]).length + " plugin, " + (env.script_files||[]).length + " script", "Menunggu drop NLSC")}</span></li>`,
-      `<li><span>Folder <code>mods/</code></span><span>${yesNo(env.mods_folder, (env.mod_packs||[]).length ? (env.mod_packs.length + " pack terpasang") : "Siap")}</span></li>`,
-      `<li><span>NBA 2K22 Tools (<code>tools/NBA2K22_Tools</code>)</span><span>${yesNo(env.tools_exe_exists, (env.tools_exe_name || "Terpasang") + " (Native Win32 C++ — tanpa .NET/WPF)", "Belum ada")}</span></li>`,
+      `<li><span>Companion Proxy DLL (<code>NBA 2K22/dinput8.dll</code>)</span><span>${yesNo(env.companion_dinput8, "Installed")}</span></li>`,
+      `<li><span>Looyh Hook Loader + Core (<code>NBA2K_Hook.dll</code>)</span><span>${yesNo((env.hook_d3d11 || env.hook_chained_dinput8) && env.nba2k_hook_dll, (env.hook_d3d11 ? "d3d11.dll" : "looyh_dinput8.dll") + " + Hook" + liveHook, "Waiting for NLSC drop")}</span></li>`,
+      `<li><span>Folder <code>NBA2K_Hook</code> (Plugins &amp; Scripts)</span><span>${yesNo(env.hook_folder, (env.plugin_files||[]).length + " plugins, " + (env.script_files||[]).length + " scripts", "Waiting for NLSC drop")}</span></li>`,
+      `<li><span>Folder <code>mods/</code></span><span>${yesNo(env.mods_folder, packCount ? (packCount + (packCount === 1 ? " pack installed" : " packs installed")) : "Ready")}</span></li>`,
+      `<li><span>NBA 2K22 Tools (<code>tools/NBA2K22_Tools</code>)</span><span>${yesNo(env.tools_exe_exists, (env.tools_exe_name || "Installed") + " (Native Win32 C++ — no .NET/WPF needed)", "Not found")}</span></li>`,
       `<li><span><code>user.reg</code> AppDefaults NBA2K22.exe</span><span>${yesNo(ur.appdefault_section && ur.dinput8 === "native,builtin", "dinput8" + (ur.d3d11 ? "+d3d11" : ""))}</span></li>`,
       `<li><span><code>VideoSettings.cfg</code> WINDOWMODE</span><span>${env.windowmode === 1 ? '<span style="color:#86efac;">1 (Borderless)</span>' : '<span style="color:#fde68a;">' + env.windowmode + '</span>'}</span></li>`,
-      `<li><span>Isi folder <code>nlsc_drop/</code></span><span>${(env.drop_files||[]).length ? env.drop_files.join(", ") : "Kosong"}</span></li>`
+      `<li><span>Contents of <code>nlsc_drop/</code></span><span>${(env.drop_files||[]).length ? env.drop_files.join(", ") : "Empty"}</span></li>`
     ].join("");
   } catch (e) {}
 }
@@ -775,7 +776,7 @@ async function loadScenes() {
     });
     renderScenes();
   } catch (e) {
-    document.getElementById("sceneList").textContent = "Gagal memuat scenes_catalog.json";
+    document.getElementById("sceneList").textContent = "Failed to load scenes_catalog.json";
   }
 }
 
@@ -790,7 +791,7 @@ function renderScenes() {
 
   const el = document.getElementById("sceneList");
   if (!filtered.length) {
-    el.innerHTML = '<div class="scene-item"><span>Tidak ada scene cocok.</span></div>';
+    el.innerHTML = '<div class="scene-item"><span>No matching scenes found.</span></div>';
     return;
   }
   el.innerHTML = filtered.map(s => `
@@ -799,7 +800,7 @@ function renderScenes() {
         <strong>#${s.id}</strong> <code>${s.name}</code>
         <div class="scene-meta">${s.category} • ${s.hash}</div>
       </div>
-      <button class="btn secondary" onclick="triggerScene(${s.id})">Antrekan</button>
+      <button class="btn secondary" onclick="triggerScene(${s.id})">Queue</button>
     </div>
   `).join("");
 }
@@ -876,8 +877,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     st = collect_state()
                     apply_offline_cfg_if_needed(payload, bool(st.get("bridge_alive")))
                 msg = (
-                    f"Perintah '{payload['action']}' (seq={seq}) dikirim"
-                    + ("" if st.get("bridge_alive") else " & disimpan ke bridge_config.json")
+                    f"Command '{payload['action']}' (seq={seq}) queued"
+                    + ("" if st.get("bridge_alive") else " & saved to bridge_config.json")
                 )
                 self._send_json(HTTPStatus.OK, {"ok": True, "seq": seq, "message": msg})
             except Exception as exc:
@@ -918,7 +919,7 @@ def main() -> None:
     init_seq_counter()
 
     server = ThreadingHTTPServer((args.host, args.port), StudioHandler)
-    print(f"NBA 2K22 Studio berjalan di http://{args.host}:{args.port}", flush=True)
+    print(f"NBA 2K22 Studio running at http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

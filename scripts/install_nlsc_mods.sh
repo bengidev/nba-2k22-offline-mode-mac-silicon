@@ -18,7 +18,7 @@ for arg in "$@"; do
       DRY_RUN=1
       ;;
     -h|--help)
-      echo "Pemakaian: $0 [--dry-run] [folder_sumber]"
+      echo "Usage: $0 [--dry-run] [source_dir]"
       exit 0
       ;;
     *)
@@ -51,12 +51,12 @@ configure_py = sys.argv[7]
 IGNORE_NAMES = {".ds_store", "thumbs.db", "__macosx"}
 
 if not drop_dir.exists():
-    print(f"Folder drop tidak ditemukan: {drop_dir}")
+    print(f"Drop folder not found: {drop_dir}")
     sys.exit(1)
 
 items = sorted(p for p in drop_dir.iterdir() if not p.name.startswith(".") and p.name.lower() not in IGNORE_NAMES)
 if not items:
-    print(f"Folder {drop_dir} masih kosong.")
+    print(f"Folder {drop_dir} is empty.")
     sys.exit(0)
 
 
@@ -95,7 +95,7 @@ def normalize_rel(name: str) -> Path | None:
 def hook_target_path(rel: Path) -> Path:
     parts = list(rel.parts)
     if len(parts) == 1 and parts[0].lower() == "dinput8.dll":
-        print("  [COLLISION GUARD] dinput8.dll milik Hook disimpan sebagai looyh_dinput8.dll (Bridge dinput8.dll dipertahankan)")
+        print("  [COLLISION GUARD] Hook dinput8.dll saved as looyh_dinput8.dll (Bridge dinput8.dll preserved)")
         return game_dir / "looyh_dinput8.dll"
     if parts[0].lower() == "mods":
         parts[0] = "mods"
@@ -151,13 +151,13 @@ def extract_embedded_tools_zip(exe_path: Path) -> bytes | None:
 
 for item in items:
     low = item.name.lower()
-    print(f"\n==> Memproses: {item.name} ({'DRY-RUN' if dry_run else 'INSTALL'})")
+    print(f"\n==> Processing: {item.name} ({'DRY-RUN' if dry_run else 'INSTALL'})")
 
     # 1. Pre-extracted Hook directory
     if item.is_dir() and "hook" in low:
         files = sorted(p for p in item.rglob("*") if p.is_file())
         basenames = {p.name.lower() for p in files}
-        print(f"  Deteksi Hook Folder: d3d11.dll={'d3d11.dll' in basenames}, dinput8.dll={'dinput8.dll' in basenames}, NBA2K_Hook.dll={'nba2k_hook.dll' in basenames}")
+        print(f"  Detected Hook Folder: d3d11.dll={'d3d11.dll' in basenames}, dinput8.dll={'dinput8.dll' in basenames}, NBA2K_Hook.dll={'nba2k_hook.dll' in basenames}")
         for f in files:
             rel = f.relative_to(item)
             if is_ignored(rel):
@@ -197,7 +197,7 @@ for item in items:
         with zipfile.ZipFile(item, "r") as zf:
             names = [m.filename.replace("\\", "/") for m in zf.infolist() if not m.is_dir()]
             basenames = {Path(n).name.lower(): n for n in names}
-            print(f"  Deteksi Hook ZIP: d3d11.dll={'d3d11.dll' in basenames}, dinput8.dll={'dinput8.dll' in basenames}")
+            print(f"  Detected Hook ZIP: d3d11.dll={'d3d11.dll' in basenames}, dinput8.dll={'dinput8.dll' in basenames}")
 
             top_dirs = {normalize_rel(n).parts[0] for n in names if normalize_rel(n)}
             strip_top = None
@@ -259,7 +259,7 @@ for item in items:
     elif item.is_file() and "tool" in low and low.endswith(".exe"):
         blob = extract_embedded_tools_zip(item)
         if blob is not None:
-            print("  Deteksi payload ZIP tertanam di dalam Setup .exe (CRC terverifikasi — ekstraksi langsung tanpa GUI!)")
+            print("  Detected embedded ZIP payload inside Setup .exe (CRC verified — direct extraction without GUI!)")
             with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
                 for member in zf.infolist():
                     if member.is_dir():
@@ -271,16 +271,16 @@ for item in items:
                         safe_write_bytes(src, tools_dir / rel, member.filename)
         elif "setup" in low or "install" in low:
             if dry_run:
-                print(f"  [DRY-RUN] Akan menjalankan installer CrossOver: {item} -> target install ke tools/NBA2K22_Tools/")
+                print(f"  [DRY-RUN] Would run CrossOver installer: {item} -> install target tools/NBA2K22_Tools/")
             else:
                 tools_dir.mkdir(parents=True, exist_ok=True)
                 subprocess.run([cx_wine, "--bottle", bottle_name, str(item)], check=False)
         else:
             safe_copy_file(item, tools_dir / item.name, item.name)
     else:
-        print(f"  SKIP: pola nama file/folder belum dikenali ({item.name}).")
+        print(f"  SKIP: unrecognized file/folder pattern ({item.name}).")
 
 if not dry_run:
-    print("\n==> Memperbarui AppDefaults NBA2K22.exe...")
+    print("\n==> Updating AppDefaults NBA2K22.exe...")
     subprocess.run([sys.executable, configure_py], check=True)
 PYEOF
