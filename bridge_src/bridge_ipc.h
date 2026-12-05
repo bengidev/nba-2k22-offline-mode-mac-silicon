@@ -12,6 +12,7 @@ typedef struct BridgeConfig {
     int freeze_vc;
     int64_t freeze_vc_val;
     int auto_max_badges;
+    int offline_store_purchase;
 } BridgeConfig;
 
 void Bridge_Start(HMODULE hModule);

@@ -19,6 +19,56 @@ static const uint8_t SIG_VALIDATE_CLOTHES[SIG_VALIDATE_CLOTHES_LEN] = {
     0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
 };
 
+/* Store / Cart purchase hook & helper targets */
+#define ADDR_CART_UPDATE_STATE          0x1413ecf40ULL
+#define SIG_CART_UPDATE_STATE_LEN       15
+static const uint8_t SIG_CART_UPDATE_STATE[SIG_CART_UPDATE_STATE_LEN] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0x91,
+    0x24, 0x03, 0x00, 0x00, 0x48, 0x8B, 0xD9
+};
+
+#define ADDR_ON_CART_PURCHASE_COMPLETE  0x141426b00ULL
+#define SIG_ON_CART_PURCHASE_COMPLETE_LEN 16
+static const uint8_t SIG_ON_CART_PURCHASE_COMPLETE[SIG_ON_CART_PURCHASE_COMPLETE_LEN] = {
+    0x48, 0x8B, 0xC4, 0x4C, 0x89, 0x40, 0x18, 0x48,
+    0x89, 0x50, 0x10, 0x57, 0x48, 0x81, 0xEC, 0x00
+};
+
+#define ADDR_CART_GET_TOTAL_VC          0x141387490ULL
+#define SIG_CART_GET_TOTAL_VC_LEN       16
+static const uint8_t SIG_CART_GET_TOTAL_VC[SIG_CART_GET_TOTAL_VC_LEN] = {
+    0x8B, 0x05, 0x92, 0x2F, 0x02, 0x05, 0x45, 0x33,
+    0xC0, 0x85, 0xC0, 0x7E, 0x34, 0x48, 0x8D, 0x0D
+};
+
+#define ADDR_SET_CURRENCY_NOTIFY        0x1413deec0ULL
+#define SIG_SET_CURRENCY_NOTIFY_LEN     16
+static const uint8_t SIG_SET_CURRENCY_NOTIFY[SIG_SET_CURRENCY_NOTIFY_LEN] = {
+    0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74,
+    0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x41
+};
+
+#define ADDR_GET_ATTR_LEVEL             0x1411cde30ULL
+#define SIG_GET_ATTR_LEVEL_LEN          16
+static const uint8_t SIG_GET_ATTR_LEVEL[SIG_GET_ATTR_LEVEL_LEN] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x70, 0x48, 0x63,
+    0xD9, 0xE8, 0xA2, 0x93, 0x78, 0x00, 0x85, 0xC0
+};
+
+#define ADDR_FIND_STORE_ITEM_BY_CRC     0x140588ff0ULL
+#define SIG_FIND_STORE_ITEM_BY_CRC_LEN  14
+static const uint8_t SIG_FIND_STORE_ITEM_BY_CRC[SIG_FIND_STORE_ITEM_BY_CRC_LEN] = {
+    0x8B, 0xD1, 0x48, 0x8D, 0x0D, 0xF7, 0xC9, 0xE4,
+    0x05, 0xE9, 0xB2, 0xB3, 0xDF, 0x00
+};
+
+#define ADDR_VEC_APPEND_SLOT            0x141ed0500ULL
+#define SIG_VEC_APPEND_SLOT_LEN         16
+static const uint8_t SIG_VEC_APPEND_SLOT[SIG_VEC_APPEND_SLOT_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48
+};
+
 /* Global singletons and arrays */
 #define ADDR_PTR_GAMEMODE_MGR   0x14632b470ULL
 #define OFF_GAMEMODE_CURRENT    0x4
@@ -50,6 +100,36 @@ static const uint8_t SIG_VALIDATE_CLOTHES[SIG_VALIDATE_CLOTHES_LEN] = {
 #define OFF_UD_EXTRA_BADGE_POOL 0x2822c  /* uint32_t bitfield bits 1..8 = pool */
 
 #define ADDR_TATTOO_BUFFER      0x143767b00ULL
+
+/* Online Store & Cart globals/offsets */
+#define ADDR_CART_COUNT             0x1463aa428ULL  /* int32_t */
+#define ADDR_CART_ITEMS             0x1463aa430ULL  /* CartItem[100] */
+#define CART_ITEM_STRIDE            0x2d8U
+#define CART_MAX_ITEMS              100
+
+#define OFF_CART_ITEM_CRC           0x00   /* uint32_t */
+#define OFF_CART_ITEM_PRICE         0x08   /* int32_t */
+#define OFF_CART_ITEM_QTY           0x58   /* int32_t */
+#define OFF_CART_ITEM_TYPE          0x74   /* int32_t: 0=Store, 1=Attr, 2=Boost, 3=Anim */
+#define OFF_CART_ITEM_ATTR_IDX      0x7c   /* int32_t: 0..23 */
+#define OFF_CART_ITEM_ATTR_FROM     0x80   /* int32_t */
+#define OFF_CART_ITEM_ATTR_TO       0x84   /* int32_t */
+
+#define OFF_CART_UI_STATE           0x324  /* int32_t */
+#define ADDR_CART_STATUS            0x146569f20ULL  /* int32_t */
+#define ADDR_CART_PENDING_PTR       0x14648da90ULL  /* uint64_t */
+
+#define ADDR_ATTR_CRC_TABLE         0x142430060ULL  /* uint32_t[24] */
+#define ATTR_MAX_COUNT              24
+
+#define ADDR_STORE_DB_TABLE         0x1463d59f0ULL  /* uint64_t hash table ptr */
+#define ADDR_STORE_DB_COUNT         0x1463d59f8ULL  /* int32_t */
+#define ADDR_STORE_ITEM_ARRAY       0x145112c60ULL  /* ONLINE_STORE_ITEM* */
+#define STORE_ITEM_STRIDE           0x1a0U
+#define OFF_STORE_ITEM_CRC          0x54   /* uint32_t */
+#define OFF_STORE_ITEM_OWNED_FLAGS  0x190  /* uint32_t: bits 25..31 = owned_count */
+#define ADDR_STORE_ITEM_COUNT       0x145112c68ULL  /* int32_t */
+#define ADDR_PTR_USER_INVENTORY     0x145112c58ULL  /* vector: +0x00 int32 count, +0x08 void** data */
 
 /* Game modes */
 #define GAMEMODE_FRANCHISE      1

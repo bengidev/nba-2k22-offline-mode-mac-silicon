@@ -53,6 +53,7 @@ DEFAULT_CFG: dict[str, Any] = {
     "freeze_vc": 0,
     "freeze_vc_val": 9999999,
     "auto_max_badges": 0,
+    "offline_store_purchase": 1,
 }
 
 
@@ -210,6 +211,7 @@ def apply_offline_cfg_if_needed(payload: dict[str, Any], bridge_alive: bool) -> 
     elif action == "max_all":
         cfg["cutscene_bridge"] = 1
         cfg["bypass_validate_clothes"] = 1
+        cfg["offline_store_purchase"] = 1
         cfg["freeze_sp_val"] = 9999999
         cfg["freeze_vc_val"] = 9999999
         changed = True
@@ -355,6 +357,7 @@ HTML_PAGE = r"""<!doctype html>
     <span id="pillBridge" class="pill off">Bridge: Offline</span>
     <span id="pillMode" class="pill info">Mode: -</span>
     <span id="pillHook" class="pill info">Cutscene Hook: -</span>
+    <span id="pillCartHook" class="pill info">Store Cart Hook: -</span>
   </div>
 </header>
 
@@ -431,6 +434,8 @@ HTML_PAGE = r"""<!doctype html>
           <button class="btn primary" onclick="sendCmd({action:'set_vc', vc:+val('inVC'), mt:+val('inMT'), tokens:+val('inTokens')})">Apply VC / MT / Tokens</button>
         </div>
         <label class="toggle"><input id="chkFreezeVC" type="checkbox" onchange="saveConfig()" /> Auto Lock / Freeze VC</label>
+        <label class="toggle" style="margin-top:6px;"><input id="chkOfflineStore" type="checkbox" onchange="saveConfig()" /> Enable Offline VC Store &amp; Cart Purchase Bypass</label>
+        <p id="storeLiveInfo" class="hint" style="margin-top:6px;">Offline Store status: waiting for game...</p>
       </div>
     </div>
 
@@ -629,7 +634,8 @@ function saveConfig() {
     freeze_sp_val: +val("inSP") || 9999999,
     freeze_vc: document.getElementById("chkFreezeVC").checked ? 1 : 0,
     freeze_vc_val: +val("inVC") || 9999999,
-    auto_max_badges: document.getElementById("chkAutoBadges").checked ? 1 : 0
+    auto_max_badges: document.getElementById("chkAutoBadges").checked ? 1 : 0,
+    offline_store_purchase: document.getElementById("chkOfflineStore").checked ? 1 : 0
   });
 }
 
@@ -700,12 +706,23 @@ async function pollState() {
     const pHook = document.getElementById("pillHook");
     pHook.textContent = "Cutscene Hook: " + (st.hook_gamemode_ok ? "Installed" : (alive ? "Error" : "Ready"));
     pHook.className = "pill " + (st.hook_gamemode_ok ? "ok" : "info");
+    const pCart = document.getElementById("pillCartHook");
+    pCart.textContent = "Store Cart Hook: " + (st.hook_cart_ok ? "Installed" : (alive ? "Restart Game" : "Ready"));
+    pCart.className = "pill " + (st.hook_cart_ok ? "ok" : (alive ? "warn" : "info"));
 
     document.getElementById("chkCutsceneBridge").checked = !!cfg.cutscene_bridge;
     document.getElementById("chkBypassClothes").checked = !!cfg.bypass_validate_clothes;
     document.getElementById("chkFreezeSP").checked = !!cfg.freeze_sp;
     document.getElementById("chkFreezeVC").checked = !!cfg.freeze_vc;
     document.getElementById("chkAutoBadges").checked = !!cfg.auto_max_badges;
+    document.getElementById("chkOfflineStore").checked = (cfg.offline_store_purchase === undefined) ? true : !!cfg.offline_store_purchase;
+
+    const store = st.store || {};
+    document.getElementById("storeLiveInfo").textContent = alive
+      ? (st.hook_cart_ok
+        ? `Store Hook active • Purchases: ${store.purchases_ok || 0} | Items granted: ${store.items_granted || 0} | Saved Store CRCs: ${store.saved_store_crcs || 0}`
+        : "Restart NBA 2K22 to activate the updated Offline Store Cart Hook in dinput8.dll.")
+      : "Offline Store Cart Hook: Ready (will activate on next game launch).";
 
     const cur = st.currency || {};
     document.getElementById("statSP").textContent = cur.sp_valid ? Number(cur.offline_sp).toLocaleString() : "-";

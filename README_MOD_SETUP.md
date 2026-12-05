@@ -6,6 +6,7 @@ This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack 
 2. **Currency, Attributes & Badge Points** — Live control of Offline SP (MyCAREER Offline upgrades), global VC/MT/Tokens, and **Badge Upgrade Points** (enforcing the `extra_pool` limit safely).
 3. **Cosmetics, Shoes, Accessories & Tattoos** — Runtime bypass of `ValidateClothes` (`0x140be4750`), CRC injection into `CAREERMODE_PURCHASED_DATA`, plus `mods/` asset loading and `Player Editor+` (`F8`).
 4. **Shared Bottle Isolation (`Windows 10 Bottle`)** — DLL overrides apply strictly under `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]`, and the per-session graphics backend flag (`dxmt` / `dxvk` / `d3dmetal`) leaves global bottle settings untouched.
+5. **Offline VC Store & Cart Purchase Bypass** — Hooks `CartUpdateState` (`0x1413ecf40`) for offline VC Cart checkouts (Animations/Jump Shots, Boosts, Attributes, and Clothing/Shoes/Accessories/Tattoos) with local owned-item persistence in `NBA 2K22/nba2k22_bridge/offline_inventory.txt`.
 
 ---
 
@@ -20,7 +21,7 @@ This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack 
 ./scripts/launch_nba2k22.sh --backend d3dmetal
 ```
 
-Open **http://127.0.0.1:22022** in your macOS browser to manage SP, VC, Badge Points, the Cutscene Bridge, `IsPreludeOver`, the 3,707-Scene StoryScene Browser, and `ValidateClothes` in real time.
+Open **http://127.0.0.1:22022** in your macOS browser to manage SP, VC, Badge Points, the Cutscene Bridge, `IsPreludeOver`, the 3,707-Scene StoryScene Browser, `ValidateClothes`, and the Offline VC Store / Cart Purchase Bypass toggle in real time.
 
 ---
 
@@ -55,6 +56,20 @@ To launch `NBA 2K22 Tools.exe` inside the same CrossOver wineserver:
 
 - **Works offline:** Pre-game Entry, SuperTunnel, On-Court Story, Press Conferences, Milestone/Endorsement cutscenes, and local Prelude/Draft progression triggered by `dir_story`, `StorySceneEnvironment`, `Director2`, and `CareerTimeline`.
 - **Does not trigger organically without 2K servers:** Online NPC questlines in the *Cancha Del Mar* area that rely on server mission queries (`SendQuestServerRequest`). All 3,707 scene assets are still present on disk and can be manually triggered through the **Cutscene Studio** tab in the Web Control Panel.
+
+---
+
+## Renaming MyPLAYER / MyCAREER Saves
+
+Exit **NBA 2K22** completely before modifying save files so the running game does not overwrite your edits on shutdown. Preview changes safely with `--dry-run` first, then run without `--dry-run` to update your encrypted save and config files:
+
+```bash
+# Dry-run verification (no disk writes):
+python3 scripts/rename_myplayer.py --old-first "OldFirst" --old-last "OldLast" --first "NewFirst" --last "NewLast" --dry-run
+
+# Live update (automatically backs up saves before writing):
+python3 scripts/rename_myplayer.py --old-first "OldFirst" --old-last "OldLast" --first "NewFirst" --last "NewLast"
+```
 
 ---
 

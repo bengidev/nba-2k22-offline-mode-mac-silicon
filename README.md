@@ -12,16 +12,19 @@ A complete toolchain for running **NBA 2K22** offline on **macOS Apple Silicon**
    - **MyCAREER Offline Cutscene Bridge:** Uses a return-address-scoped hook on `GameMode_GetMode()` (`0x140ede630`) so only the cutscene subsystems (`dir_story.vcc`, `StorySceneEnvironment`, `Director2`, `CareerTimeline`) see mode `3` (*MyCAREER*), while local save persistence and the rest of the engine stay safely in mode `4` (*CAREEROFFLINE*).
    - **Currency, Attribute & Badge Upgrade Points:** Direct live control over Offline SP, global VC/MT/Tokens (`0x14648db08`), and Badge Upgrade Points while enforcing the `extra_pool` invariant to prevent debug assertions.
    - **Cosmetics, Shoes, Accessories & Tattoos:** Runtime bypass of `ValidateClothes` (`0x140be4750`) and CRC injection into `CAREERMODE_PURCHASED_DATA`.
+   - **Offline VC Store & Cart Purchase Bypass:** Hooks `CartUpdateState` (`0x1413ecf40`) so VC Cart checkouts succeed offline without 2K servers (supporting Animations/Jump Shots, Boosts, Attributes, and Clothing/Shoes/Accessories/Tattoos, with local owned-item persistence in `NBA 2K22/nba2k22_bridge/offline_inventory.txt`).
    - **Looyh Hook Chaining:** Automatically chains to `looyh_dinput8.dll` and verifies `NBA2K_Hook.dll` without DLL collisions.
 
 2. **Zero-WPF macOS Web Studio ([`studio/nba2k22_studio.py`](./studio/nba2k22_studio.py))**
    - Local web control panel at `http://127.0.0.1:22022` that eliminates any need to install `.NET Framework 4.8` / WPF into a shared Wine bottle.
    - Bundles the **3,707-entry StoryScene** catalog ([`studio/scenes_catalog.json`](./studio/scenes_catalog.json) & [`studio/extract_scenes.py`](./studio/extract_scenes.py)) and live environment/mod inspection.
+   - Provides the live `Store Cart Hook` status pill and `Enable Offline VC Store & Cart Purchase Bypass` toggle.
 
 3. **Shared-Bottle Isolation & CrossOver Launchers ([`scripts/`](./scripts))**
    - [`scripts/configure_crossover.py`](./scripts/configure_crossover.py): Scopes `DllOverrides` strictly to `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]` and sets `WINDOWMODE=1` (Borderless Windowed) without touching other games in the same bottle.
    - [`scripts/launch_nba2k22.sh`](./scripts/launch_nba2k22.sh): Automatically backs up saves ([`scripts/backup_saves.sh`](./scripts/backup_saves.sh)), starts the Web Studio, and launches NBA 2K22 with per-session graphics backend selection (`dxmt` / `dxvk` / `d3dmetal`).
    - [`scripts/launch_tools.sh`](./scripts/launch_tools.sh): Launches `NBA 2K22 Tools` inside the same CrossOver bottle and wineserver.
+   - [`scripts/rename_myplayer.py`](./scripts/rename_myplayer.py): Bit-exact MyPLAYER Build & MyCAREER save renamer that dynamically reads Blowfish and CRC32 constants from `NBA2K22.exe`, performs full in-memory round-trip verification before writing, creates an automatic save backup, and refuses live writes while `NBA2K22.exe` is running.
 
 4. **Safe NLSC Mod Sync & Installation ([`scripts/`](./scripts))**
    - [`scripts/fetch_nlsc_chrome.mjs`](./scripts/fetch_nlsc_chrome.mjs) & [`scripts/install_nlsc_mods.sh`](./scripts/install_nlsc_mods.sh): Downloads and installs `NBA2K22_Hook`, `Scripts.zip`, and `NBA2K22 Tools` via local Google Chrome CDP (strictly skipping any CAPTCHA/login gates).

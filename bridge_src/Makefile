@@ -13,13 +13,16 @@ SRCS := dinput8_proxy.c bridge_core.c
 all: $(OUT)
 
 $(OUT): $(SRCS) dinput8.def bridge_offsets.h bridge_ipc.h
-	$(CC) $(CFLAGS) $(LDFLAGS) -o "$(OUTQ)" $(SRCS) dinput8.def $(LIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o "$(OUTQ).tmp" $(SRCS) dinput8.def $(LIBS)
+	mv -f "$(OUTQ).tmp" "$(OUTQ)"
 
 verify: $(OUT)
 	@echo "=== Export Table ==="
 	$(OBJDUMP) -p "$(OUTQ)" | grep -A 25 "Export Address Table"
 	@echo "=== Disassembly of Hook_GameMode_GetMode ==="
 	$(OBJDUMP) -d "$(OUTQ)" | grep -A 55 "Hook_GameMode_GetMode"
+	@echo "=== Disassembly of Hook_CartUpdateState ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 60 "Hook_CartUpdateState"
 
 clean:
 	rm -f "$(OUTQ)"
