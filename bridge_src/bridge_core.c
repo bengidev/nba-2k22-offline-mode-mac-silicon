@@ -23,11 +23,14 @@ static char g_cmd_path[MAX_PATH * 2] = {0};
 static char g_state_path[MAX_PATH * 2] = {0};
 static char g_state_tmp_path[MAX_PATH * 2] = {0};
 static char g_inv_path[MAX_PATH * 2] = {0};
+static char g_anim_inv_path[MAX_PATH * 2] = {0};
 
 static int g_hook_gamemode_ok = 0;
 static int g_sig_validate_clothes_ok = 0;
 static int g_validate_clothes_bypassed = 0;
 static int g_hook_cart_ok = 0;
+static int g_hook_anim_sync_ok = 0;
+static int g_hook_inv_reset_ok = 0;
 static int g_looyh_dinput8_chained = 0;
 static int g_looyh_d3d11_present = 0;
 static int g_nba2k_hook_loaded = 0;
@@ -58,8 +61,11 @@ static volatile LONG64 g_offline_items_granted = 0;
 static volatile LONG64 g_last_purchase_vc = 0;
 
 #define MAX_SAVED_STORE_CRCS 2048
+#define MAX_SAVED_ANIM_CRCS  2048
 static uint32_t g_saved_store_crcs[MAX_SAVED_STORE_CRCS];
 static int g_saved_store_crc_count = 0;
+static uint32_t g_saved_anim_crcs[MAX_SAVED_ANIM_CRCS];
+static int g_saved_anim_crc_count = 0;
 static volatile LONG g_saved_inv_bits_applied = 0;
 static volatile LONG g_saved_inv_vec_applied = 0;
 static CRITICAL_SECTION g_inv_cs;
@@ -331,17 +337,26 @@ typedef void (*FnSetCurrencyAndNotify)(int64_t amount, int index);
 typedef int  (*FnGetAttrLevel)(int attr_idx);
 typedef void* (*FnFindOnlineStoreItemByCrc)(uint32_t crc);
 typedef void* (*FnVecAppendSlot)(void *vec, int cur_count, int add_count, int elem_size, int align, int zero_flag, uint32_t tag_crc, uint32_t line);
+typedef void  (*FnClearAllAnimOwned)(void);
+typedef int   (*FnGrantAnim)(uint32_t crc);
+typedef void  (*FnSetAnimOwnedFlag)(void *ctx, uint32_t crc);
+typedef void  (*FnResetUserInventory)(void);
 
 static FnCartUpdateState g_orig_cart_update = NULL;
 static void *g_cart_trampoline = NULL;
+static FnClearAllAnimOwned g_orig_clear_all_anim_owned = NULL;
+static void *g_anim_sync_trampoline = NULL;
+static FnResetUserInventory g_orig_reset_user_inv = NULL;
+static void *g_inv_reset_trampoline = NULL;
 
-static void LoadOfflineInventory(void) {
-    if (!g_inv_path[0]) return;
-    FILE *f = fopen(g_inv_path, "r");
+static void LoadSavedCrcFile(const char *path, const char *filename, const char *kind,
+                             uint32_t *dst, int *count, int max_count) {
+    if (!path || !path[0]) return;
+    FILE *f = fopen(path, "r");
     if (!f) return;
 
     if (g_inv_cs_init) EnterCriticalSection(&g_inv_cs);
-    g_saved_store_crc_count = 0;
+    *count = 0;
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
@@ -353,50 +368,68 @@ static void LoadOfflineInventory(void) {
         if (errno != 0 || endp == p || val == 0UL) continue;
         uint32_t crc = (uint32_t)val;
         int exists = 0;
-        for (int i = 0; i < g_saved_store_crc_count; i++) {
-            if (g_saved_store_crcs[i] == crc) {
+        for (int i = 0; i < *count; i++) {
+            if (dst[i] == crc) {
                 exists = 1;
                 break;
             }
         }
-        if (!exists && g_saved_store_crc_count < MAX_SAVED_STORE_CRCS) {
-            g_saved_store_crcs[g_saved_store_crc_count++] = crc;
+        if (!exists && *count < max_count) {
+            dst[(*count)++] = crc;
         }
     }
-    int loaded = g_saved_store_crc_count;
+    int loaded = *count;
     if (g_inv_cs_init) LeaveCriticalSection(&g_inv_cs);
     fclose(f);
     if (loaded > 0) {
-        BridgeLog("Loaded %d offline store CRC(s) from offline_inventory.txt", loaded);
+        BridgeLog("Loaded %d offline %s CRC(s) from %s", loaded, kind, filename);
     }
 }
 
-static void RecordOfflineStoreCrc(uint32_t crc) {
-    if (crc == 0 || !g_inv_path[0]) return;
+static void RecordSavedCrc(const char *path, uint32_t *arr, int *count, int max_count, uint32_t crc) {
+    if (crc == 0 || !path || !path[0]) return;
     if (g_inv_cs_init) EnterCriticalSection(&g_inv_cs);
 
     int exists = 0;
-    for (int i = 0; i < g_saved_store_crc_count; i++) {
-        if (g_saved_store_crcs[i] == crc) {
+    for (int i = 0; i < *count; i++) {
+        if (arr[i] == crc) {
             exists = 1;
             break;
         }
     }
-    if (!exists && g_saved_store_crc_count < MAX_SAVED_STORE_CRCS) {
-        g_saved_store_crcs[g_saved_store_crc_count++] = crc;
+    if (!exists && *count < max_count) {
+        arr[(*count)++] = crc;
         char tmp[MAX_PATH * 2 + 16];
-        snprintf(tmp, sizeof(tmp), "%s.tmp", g_inv_path);
+        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
         FILE *f = fopen(tmp, "wb");
         if (f) {
-            for (int i = 0; i < g_saved_store_crc_count; i++) {
-                fprintf(f, "0x%08X\n", (unsigned)g_saved_store_crcs[i]);
+            for (int i = 0; i < *count; i++) {
+                fprintf(f, "0x%08X\n", (unsigned)arr[i]);
             }
             fclose(f);
-            MoveFileExA(tmp, g_inv_path, MOVEFILE_REPLACE_EXISTING);
+            MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING);
         }
     }
 
     if (g_inv_cs_init) LeaveCriticalSection(&g_inv_cs);
+}
+
+static void LoadOfflineInventory(void) {
+    LoadSavedCrcFile(g_inv_path, "offline_inventory.txt", "store",
+                     g_saved_store_crcs, &g_saved_store_crc_count, MAX_SAVED_STORE_CRCS);
+}
+
+static void RecordOfflineStoreCrc(uint32_t crc) {
+    RecordSavedCrc(g_inv_path, g_saved_store_crcs, &g_saved_store_crc_count, MAX_SAVED_STORE_CRCS, crc);
+}
+
+static void LoadOfflineAnimations(void) {
+    LoadSavedCrcFile(g_anim_inv_path, "offline_animations.txt", "animation",
+                     g_saved_anim_crcs, &g_saved_anim_crc_count, MAX_SAVED_ANIM_CRCS);
+}
+
+static void RecordOfflineAnimCrc(uint32_t crc) {
+    RecordSavedCrc(g_anim_inv_path, g_saved_anim_crcs, &g_saved_anim_crc_count, MAX_SAVED_ANIM_CRCS, crc);
 }
 
 static int GrantOnlineStoreItemMainThread(uint32_t crc, int qty) {
@@ -414,9 +447,13 @@ static int GrantOnlineStoreItemMainThread(uint32_t crc, int qty) {
 
     uint32_t flags = *(const volatile uint32_t*)((const uint8_t*)item + OFF_STORE_ITEM_OWNED_FLAGS);
     uint32_t cur_owned = (flags >> 25) & 0x7FU;
-    uint32_t add_qty = (qty > 0) ? (uint32_t)qty : 1U;
-    uint32_t new_owned = cur_owned + add_qty;
-    if (new_owned == 0U) new_owned = 1U;
+    uint32_t new_owned = cur_owned;
+    if (qty > 0) {
+        new_owned = cur_owned + (uint32_t)qty;
+        if (new_owned == 0U) new_owned = 1U;
+    } else if (cur_owned == 0U) {
+        new_owned = 1U;
+    }
     if (new_owned > 127U) new_owned = 127U;
     *(volatile uint32_t*)((uint8_t*)item + OFF_STORE_ITEM_OWNED_FLAGS) =
         (flags & 0x01FFFFFFU) | (new_owned << 25);
@@ -529,12 +566,55 @@ static void RehydrateUserInventoryVectorMainThread(void) {
 
     int synced = 0;
     for (int i = 0; i < local_count; i++) {
-        if (GrantOnlineStoreItemMainThread(local_crcs[i], 1)) {
+        if (GrantOnlineStoreItemMainThread(local_crcs[i], 0)) {
             synced++;
         }
     }
     InterlockedExchange(&g_saved_inv_vec_applied, 1);
     BridgeLog("Rehydrated %d saved store item(s) into UserInventory vector", synced);
+}
+
+static void ReapplySavedAnimationsMainThread(void) {
+    uint64_t cd = 0;
+    if (!SafeReadU64(ADDR_PTR_CAREER_DATA, &cd) || cd == 0) return;
+
+    uint32_t local_crcs[MAX_SAVED_ANIM_CRCS];
+    int local_count = 0;
+    if (g_inv_cs_init) EnterCriticalSection(&g_inv_cs);
+    local_count = g_saved_anim_crc_count;
+    if (local_count > MAX_SAVED_ANIM_CRCS) local_count = MAX_SAVED_ANIM_CRCS;
+    if (local_count > 0) {
+        memcpy(local_crcs, g_saved_anim_crcs, (size_t)local_count * sizeof(uint32_t));
+    }
+    if (g_inv_cs_init) LeaveCriticalSection(&g_inv_cs);
+
+    if (local_count <= 0) return;
+
+    int applied = 0;
+    for (int i = 0; i < local_count; i++) {
+        if (((FnGrantAnim)ADDR_GRANT_ANIM)(local_crcs[i]) != 0) {
+            applied++;
+        }
+        ((FnSetAnimOwnedFlag)ADDR_SET_ANIM_OWNED_FLAG)((void*)ADDR_ANIM_OWNED_CTX, local_crcs[i]);
+    }
+    BridgeLog("Reapplied %d/%d saved offline animation(s) into CAREERMODE_DATA", applied, local_count);
+}
+
+__attribute__((noinline))
+static void Hook_ClearAllAnimOwned(void) {
+    g_orig_clear_all_anim_owned();
+    if (g_cfg.offline_store_purchase && g_saved_anim_crc_count > 0) {
+        ReapplySavedAnimationsMainThread();
+    }
+}
+
+__attribute__((noinline))
+static void Hook_ResetUserInventoryVector(void) {
+    g_orig_reset_user_inv();
+    if (g_cfg.offline_store_purchase && g_saved_store_crc_count > 0) {
+        InterlockedExchange(&g_saved_inv_vec_applied, 0);
+        RehydrateUserInventoryVectorMainThread();
+    }
 }
 
 __attribute__((noinline))
@@ -584,6 +664,7 @@ static void Hook_CartUpdateState(void *cart_ui) {
 
     int safe_count = (count > CART_MAX_ITEMS) ? CART_MAX_ITEMS : count;
     const uint32_t *attr_crcs = (const uint32_t*)ADDR_ATTR_CRC_TABLE;
+    int n_store = 0, n_attr = 0, n_boost = 0, n_anim = 0, n_other = 0;
 
     for (int i = 0; i < safe_count; i++) {
         const uint8_t *item = (const uint8_t*)ADDR_CART_ITEMS + (size_t)i * CART_ITEM_STRIDE;
@@ -592,7 +673,12 @@ static void Hook_CartUpdateState(void *cart_ui) {
         int32_t item_type = *(const volatile int32_t*)(item + OFF_CART_ITEM_TYPE);
         if (qty <= 0) qty = 1;
 
+        if (i < 10) {
+            BridgeLog("Cart item[%d]: type=%d crc=0x%08X qty=%d", i, item_type, (unsigned)crc, qty);
+        }
+
         if (item_type == 1) {
+            n_attr++;
             int32_t attr_idx = *(const volatile int32_t*)(item + OFF_CART_ITEM_ATTR_IDX);
             int32_t to_level = *(const volatile int32_t*)(item + OFF_CART_ITEM_ATTR_TO);
             if (attr_idx >= 0 && attr_idx < ATTR_MAX_COUNT) {
@@ -605,6 +691,7 @@ static void Hook_CartUpdateState(void *cart_ui) {
                 }
             }
         } else if (item_type == 0) {
+            n_store++;
             if (crc != 0) {
                 GrantOnlineStoreItemMainThread(crc, qty);
                 RecordOfflineStoreCrc(crc);
@@ -618,8 +705,18 @@ static void Hook_CartUpdateState(void *cart_ui) {
                     e->pad = 0;
                 }
             }
+        } else if (item_type == 3) {
+            n_anim++;
+            if (crc != 0) {
+                RecordOfflineAnimCrc(crc);
+            }
+        } else if (item_type == 2) {
+            n_boost++;
+        } else {
+            n_other++;
         }
-        /* item_type == 2 (Boosts) and 3 (Animations) are applied natively by OnCartPurchaseComplete */
+        /* item_type == 2 (Boosts) and 3 (Animations) are applied natively by OnCartPurchaseComplete;
+         * Hook_ClearAllAnimOwned re-applies saved item_type == 3 CRCs on My Animations entry. */
     }
 
     int64_t new_vc = g_cfg.freeze_vc
@@ -633,8 +730,9 @@ static void Hook_CartUpdateState(void *cart_ui) {
     InterlockedIncrement64(&g_offline_purchases_ok);
     InterlockedAdd64(&g_offline_items_granted, (LONG64)safe_count);
     InterlockedExchange64(&g_last_purchase_vc, (LONG64)total_cost);
-    BridgeLog("OK: Offline Cart purchase completed (%d item(s), cost=%d VC, new_vc=%lld)",
-              safe_count, total_cost, (long long)new_vc);
+    BridgeLog("OK: Offline Cart purchase completed (%d item(s) [store=%d attr=%d boost=%d anim=%d other=%d], cost=%d VC, new_vc=%lld, saved_store=%d, saved_anim=%d)",
+              safe_count, n_store, n_attr, n_boost, n_anim, n_other, total_cost, (long long)new_vc,
+              g_saved_store_crc_count, g_saved_anim_crc_count);
 }
 
 static int VerifySignature(const char *name, uintptr_t addr, const uint8_t *sig, size_t len) {
@@ -650,6 +748,61 @@ static int VerifySignature(const char *name, uintptr_t addr, const uint8_t *sig,
     return 1;
 }
 
+static int WriteAbsoluteJumpPatch(const char *name, uintptr_t addr, size_t patch_len, const void *hook_fn) {
+    if (patch_len < 14 || patch_len > 32) return 0;
+    uint8_t patch[32];
+    patch[0] = 0xFF;
+    patch[1] = 0x25;
+    patch[2] = 0x00;
+    patch[3] = 0x00;
+    patch[4] = 0x00;
+    patch[5] = 0x00;
+    uint64_t target = (uint64_t)(uintptr_t)hook_fn;
+    memcpy(&patch[6], &target, sizeof(uint64_t));
+    for (size_t i = 14; i < patch_len; i++) {
+        patch[i] = 0x90;
+    }
+
+    DWORD old_prot = 0;
+    if (!VirtualProtect((LPVOID)addr, patch_len, PAGE_EXECUTE_READWRITE, &old_prot)) {
+        BridgeLog("ERROR: VirtualProtect failed for %s (%lu)", name, GetLastError());
+        return 0;
+    }
+    memcpy((void*)addr, patch, patch_len);
+    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)addr, patch_len);
+    VirtualProtect((LPVOID)addr, patch_len, old_prot, &old_prot);
+    return 1;
+}
+
+static int InstallRawTrampolineHook(const char *name, uintptr_t addr, const uint8_t *sig, size_t sig_len,
+                                    const void *hook_fn, void **out_trampoline) {
+    uint8_t *tramp = (uint8_t*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!tramp) {
+        BridgeLog("ERROR: VirtualAlloc failed for %s trampoline (%lu)", name, GetLastError());
+        return 0;
+    }
+    memcpy(tramp, (const void*)addr, sig_len);
+    (void)sig;
+    tramp[sig_len + 0] = 0xFF;
+    tramp[sig_len + 1] = 0x25;
+    tramp[sig_len + 2] = 0x00;
+    tramp[sig_len + 3] = 0x00;
+    tramp[sig_len + 4] = 0x00;
+    tramp[sig_len + 5] = 0x00;
+    uint64_t ret_addr = (uint64_t)(addr + sig_len);
+    memcpy(&tramp[sig_len + 6], &ret_addr, sizeof(uint64_t));
+    FlushInstructionCache(GetCurrentProcess(), tramp, 64);
+
+    if (!WriteAbsoluteJumpPatch(name, addr, sig_len, hook_fn)) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return 0;
+    }
+    *out_trampoline = tramp;
+    BridgeLog("OK: Hooked %s (0x%llx) -> %p (tramp=%p)",
+              name, (unsigned long long)addr, hook_fn, tramp);
+    return 1;
+}
+
 static int InstallCartPurchaseHook(void) {
     if (!VerifySignature("CartUpdateState", ADDR_CART_UPDATE_STATE, SIG_CART_UPDATE_STATE, SIG_CART_UPDATE_STATE_LEN)) return 0;
     if (!VerifySignature("OnCartPurchaseComplete", ADDR_ON_CART_PURCHASE_COMPLETE, SIG_ON_CART_PURCHASE_COMPLETE, SIG_ON_CART_PURCHASE_COMPLETE_LEN)) return 0;
@@ -659,50 +812,73 @@ static int InstallCartPurchaseHook(void) {
     if (!VerifySignature("FindOnlineStoreItemByCrc", ADDR_FIND_STORE_ITEM_BY_CRC, SIG_FIND_STORE_ITEM_BY_CRC, SIG_FIND_STORE_ITEM_BY_CRC_LEN)) return 0;
     if (!VerifySignature("VecAppendSlot", ADDR_VEC_APPEND_SLOT, SIG_VEC_APPEND_SLOT, SIG_VEC_APPEND_SLOT_LEN)) return 0;
 
+    if (!InstallRawTrampolineHook("CartUpdateState", ADDR_CART_UPDATE_STATE,
+                                  SIG_CART_UPDATE_STATE, SIG_CART_UPDATE_STATE_LEN,
+                                  (const void*)&Hook_CartUpdateState, &g_cart_trampoline)) {
+        return 0;
+    }
+    g_orig_cart_update = (FnCartUpdateState)g_cart_trampoline;
+    return 1;
+}
+
+static int InstallAnimSyncHook(void) {
+    if (!VerifySignature("ClearAllAnimOwned", ADDR_CLEAR_ALL_ANIM_OWNED, SIG_CLEAR_ALL_ANIM_OWNED, SIG_CLEAR_ALL_ANIM_OWNED_LEN)) return 0;
+    if (!VerifySignature("GrantAnim", ADDR_GRANT_ANIM, SIG_GRANT_ANIM, SIG_GRANT_ANIM_LEN)) return 0;
+    if (!VerifySignature("SetAnimOwnedFlag", ADDR_SET_ANIM_OWNED_FLAG, SIG_SET_ANIM_OWNED_FLAG, SIG_SET_ANIM_OWNED_FLAG_LEN)) return 0;
+
+    if (!InstallRawTrampolineHook("ClearAllAnimOwned", ADDR_CLEAR_ALL_ANIM_OWNED,
+                                  SIG_CLEAR_ALL_ANIM_OWNED, SIG_CLEAR_ALL_ANIM_OWNED_LEN,
+                                  (const void*)&Hook_ClearAllAnimOwned, &g_anim_sync_trampoline)) {
+        return 0;
+    }
+    g_orig_clear_all_anim_owned = (FnClearAllAnimOwned)g_anim_sync_trampoline;
+    return 1;
+}
+
+static int InstallInvResetHook(void) {
+    if (!VerifySignature("ResetUserInventoryVector", ADDR_RESET_USER_INVENTORY, SIG_RESET_USER_INVENTORY, SIG_RESET_USER_INVENTORY_LEN)) return 0;
+    if (!VerifySignature("FindOnlineStoreItemByCrc", ADDR_FIND_STORE_ITEM_BY_CRC, SIG_FIND_STORE_ITEM_BY_CRC, SIG_FIND_STORE_ITEM_BY_CRC_LEN)) return 0;
+    if (!VerifySignature("VecAppendSlot", ADDR_VEC_APPEND_SLOT, SIG_VEC_APPEND_SLOT, SIG_VEC_APPEND_SLOT_LEN)) return 0;
+
     uint8_t *tramp = (uint8_t*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     if (!tramp) {
-        BridgeLog("ERROR: VirtualAlloc failed for Cart trampoline (%lu)", GetLastError());
+        BridgeLog("ERROR: VirtualAlloc failed for ResetUserInventoryVector trampoline (%lu)", GetLastError());
         return 0;
     }
-    memcpy(tramp, (const void*)ADDR_CART_UPDATE_STATE, SIG_CART_UPDATE_STATE_LEN);
-    tramp[SIG_CART_UPDATE_STATE_LEN + 0] = 0xFF;
-    tramp[SIG_CART_UPDATE_STATE_LEN + 1] = 0x25;
-    tramp[SIG_CART_UPDATE_STATE_LEN + 2] = 0x00;
-    tramp[SIG_CART_UPDATE_STATE_LEN + 3] = 0x00;
-    tramp[SIG_CART_UPDATE_STATE_LEN + 4] = 0x00;
-    tramp[SIG_CART_UPDATE_STATE_LEN + 5] = 0x00;
-    uint64_t ret_addr = (uint64_t)(ADDR_CART_UPDATE_STATE + SIG_CART_UPDATE_STATE_LEN);
-    memcpy(&tramp[SIG_CART_UPDATE_STATE_LEN + 6], &ret_addr, sizeof(uint64_t));
+    /* Relocate RIP-relative mov rbx, [rip+0x4b721bb] (0x145112c58) in prologue:
+     * 40 53                      push rbx
+     * 48 83 EC 40                sub rsp, 0x40
+     * 48 BB <ADDR_PTR_USER_INVENTORY>  movabs rbx, 0x145112c58
+     * 48 8B 1B                   mov rbx, [rbx]
+     * 48 85 DB                   test rbx, rbx
+     * FF 25 00 00 00 00 <ret>    jmp 0x1405a0aa0
+     */
+    size_t pos = 0;
+    tramp[pos++] = 0x40; tramp[pos++] = 0x53;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x83; tramp[pos++] = 0xEC; tramp[pos++] = 0x40;
+    tramp[pos++] = 0x48; tramp[pos++] = 0xBB;
+    uint64_t inv_ptr_va = (uint64_t)ADDR_PTR_USER_INVENTORY;
+    memcpy(&tramp[pos], &inv_ptr_va, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    tramp[pos++] = 0x48; tramp[pos++] = 0x8B; tramp[pos++] = 0x1B;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x85; tramp[pos++] = 0xDB;
+    tramp[pos++] = 0xFF; tramp[pos++] = 0x25;
+    tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00;
+    uint64_t ret_addr = (uint64_t)(ADDR_RESET_USER_INVENTORY + SIG_RESET_USER_INVENTORY_LEN);
+    memcpy(&tramp[pos], &ret_addr, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
     FlushInstructionCache(GetCurrentProcess(), tramp, 64);
 
-    g_cart_trampoline = tramp;
-    g_orig_cart_update = (FnCartUpdateState)(void*)tramp;
-
-    uint8_t patch[SIG_CART_UPDATE_STATE_LEN];
-    patch[0] = 0xFF;
-    patch[1] = 0x25;
-    patch[2] = 0x00;
-    patch[3] = 0x00;
-    patch[4] = 0x00;
-    patch[5] = 0x00;
-    uint64_t hook_target = (uint64_t)(uintptr_t)&Hook_CartUpdateState;
-    memcpy(&patch[6], &hook_target, sizeof(uint64_t));
-    patch[14] = 0x90;
-
-    DWORD old_prot = 0;
-    if (!VirtualProtect((LPVOID)ADDR_CART_UPDATE_STATE, 16, PAGE_EXECUTE_READWRITE, &old_prot)) {
-        BridgeLog("ERROR: VirtualProtect failed for CartUpdateState (%lu)", GetLastError());
+    if (!WriteAbsoluteJumpPatch("ResetUserInventoryVector", ADDR_RESET_USER_INVENTORY,
+                                SIG_RESET_USER_INVENTORY_LEN, (const void*)&Hook_ResetUserInventoryVector)) {
         VirtualFree(tramp, 0, MEM_RELEASE);
-        g_cart_trampoline = NULL;
-        g_orig_cart_update = NULL;
         return 0;
     }
-    memcpy((void*)ADDR_CART_UPDATE_STATE, patch, sizeof(patch));
-    FlushInstructionCache(GetCurrentProcess(), (LPCVOID)ADDR_CART_UPDATE_STATE, sizeof(patch));
-    VirtualProtect((LPVOID)ADDR_CART_UPDATE_STATE, 16, old_prot, &old_prot);
 
-    BridgeLog("OK: Hooked CartUpdateState (0x%llx) -> %p (tramp=%p)",
-              (unsigned long long)ADDR_CART_UPDATE_STATE, (void*)&Hook_CartUpdateState, tramp);
+    g_inv_reset_trampoline = tramp;
+    g_orig_reset_user_inv = (FnResetUserInventory)(void*)tramp;
+    BridgeLog("OK: Hooked ResetUserInventoryVector (0x%llx) -> %p (tramp=%p, len=%zu)",
+              (unsigned long long)ADDR_RESET_USER_INVENTORY, (void*)&Hook_ResetUserInventoryVector, tramp, pos);
     return 1;
 }
 
@@ -1161,6 +1337,8 @@ static void WriteStateJson(void) {
         "  \"tick_ms\": %llu,\n"
         "  \"hook_gamemode_ok\": %s,\n"
         "  \"hook_cart_ok\": %s,\n"
+        "  \"hook_anim_sync_ok\": %s,\n"
+        "  \"hook_inv_reset_ok\": %s,\n"
         "  \"sig_validate_clothes_ok\": %s,\n"
         "  \"validate_clothes_bypassed\": %s,\n"
         "  \"looyh_dinput8_chained\": %s,\n"
@@ -1174,7 +1352,8 @@ static void WriteStateJson(void) {
         "    \"purchases_ok\": %lld,\n"
         "    \"items_granted\": %lld,\n"
         "    \"last_cost_vc\": %lld,\n"
-        "    \"saved_store_crcs\": %d\n"
+        "    \"saved_store_crcs\": %d,\n"
+        "    \"saved_anim_crcs\": %d\n"
         "  },\n"
         "  \"story\": {\n"
         "    \"valid\": %s,\n"
@@ -1205,6 +1384,8 @@ static void WriteStateJson(void) {
         (unsigned long long)GetTickCount64(),
         g_hook_gamemode_ok ? "true" : "false",
         g_hook_cart_ok ? "true" : "false",
+        g_hook_anim_sync_ok ? "true" : "false",
+        g_hook_inv_reset_ok ? "true" : "false",
         g_sig_validate_clothes_ok ? "true" : "false",
         g_validate_clothes_bypassed ? "true" : "false",
         g_looyh_dinput8_chained ? "true" : "false",
@@ -1224,6 +1405,7 @@ static void WriteStateJson(void) {
         (long long)g_offline_items_granted,
         (long long)g_last_purchase_vc,
         g_saved_store_crc_count,
+        g_saved_anim_crc_count,
         story_valid ? "true" : "false",
         (unsigned)prelude_over,
         (unsigned)oncourt_scene,
@@ -1265,6 +1447,7 @@ static void InitPaths(void) {
     snprintf(g_state_path, sizeof(g_state_path), "%.450s\\state.json", g_bridge_dir);
     snprintf(g_state_tmp_path, sizeof(g_state_tmp_path), "%.450s\\state.json.tmp", g_bridge_dir);
     snprintf(g_inv_path, sizeof(g_inv_path), "%.450s\\offline_inventory.txt", g_bridge_dir);
+    snprintf(g_anim_inv_path, sizeof(g_anim_inv_path), "%.450s\\offline_animations.txt", g_bridge_dir);
 }
 
 static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
@@ -1290,6 +1473,7 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
 
     LoadBridgeConfig();
     LoadOfflineInventory();
+    LoadOfflineAnimations();
 
     /* Detect Looyh Hook alongside us (either d3d11.dll or chained looyh_dinput8.dll) */
     char check_path[MAX_PATH * 2];
@@ -1333,9 +1517,14 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
         ApplyValidateClothesBypass(1);
     }
     g_hook_cart_ok = InstallCartPurchaseHook();
+    g_hook_anim_sync_ok = InstallAnimSyncHook();
+    g_hook_inv_reset_ok = InstallInvResetHook();
 
-    if (g_hook_gamemode_ok && g_hook_cart_ok) {
-        snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene + Cart Store Hooks OK)");
+    if (g_hook_gamemode_ok && g_hook_cart_ok && g_hook_anim_sync_ok && g_hook_inv_reset_ok) {
+        snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene + Cart + Anim/Inv Persistence Hooks OK)");
+    } else if (g_hook_gamemode_ok && g_hook_cart_ok) {
+        snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene + Cart OK; Anim=%d InvReset=%d)",
+                 g_hook_anim_sync_ok, g_hook_inv_reset_ok);
     } else if (g_hook_gamemode_ok) {
         snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene Hook OK, Cart Hook failed)");
     } else {

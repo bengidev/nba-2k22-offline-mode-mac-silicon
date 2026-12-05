@@ -23,6 +23,10 @@ verify: $(OUT)
 	$(OBJDUMP) -d "$(OUTQ)" | grep -A 55 "Hook_GameMode_GetMode"
 	@echo "=== Disassembly of Hook_CartUpdateState ==="
 	$(OBJDUMP) -d "$(OUTQ)" | grep -A 60 "Hook_CartUpdateState"
+	@echo "=== Disassembly of Hook_ClearAllAnimOwned ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 35 "Hook_ClearAllAnimOwned"
+	@echo "=== Disassembly of Hook_ResetUserInventoryVector ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 35 "Hook_ResetUserInventoryVector"
 
 clean:
 	rm -f "$(OUTQ)"

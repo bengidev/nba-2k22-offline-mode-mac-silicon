@@ -6,7 +6,7 @@ This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack 
 2. **Currency, Attributes & Badge Points** — Live control of Offline SP (MyCAREER Offline upgrades), global VC/MT/Tokens, and **Badge Upgrade Points** (enforcing the `extra_pool` limit safely).
 3. **Cosmetics, Shoes, Accessories & Tattoos** — Runtime bypass of `ValidateClothes` (`0x140be4750`), CRC injection into `CAREERMODE_PURCHASED_DATA`, plus `mods/` asset loading and `Player Editor+` (`F8`).
 4. **Shared Bottle Isolation (`Windows 10 Bottle`)** — DLL overrides apply strictly under `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]`, and the per-session graphics backend flag (`dxmt` / `dxvk` / `d3dmetal`) leaves global bottle settings untouched.
-5. **Offline VC Store & Cart Purchase Bypass** — Hooks `CartUpdateState` (`0x1413ecf40`) for offline VC Cart checkouts (Animations/Jump Shots, Boosts, Attributes, and Clothing/Shoes/Accessories/Tattoos) with local owned-item persistence in `NBA 2K22/nba2k22_bridge/offline_inventory.txt`.
+5. **Offline VC Store & Cart Purchase Bypass** — Hooks `CartUpdateState` (`0x1413ecf40`), `ClearAllAnimOwned` (`0x141178330`), and `ResetUserInventoryVector` (`0x1405a0a90`) for offline VC Cart checkouts (Animations/Jump Shots/Post Fades, Boosts, Attributes, and Clothing/Shoes/Accessories/Tattoos) with local persistence in `NBA 2K22/nba2k22_bridge/offline_animations.txt` and `NBA 2K22/nba2k22_bridge/offline_inventory.txt` across menu resets and restarts.
 
 ---
 

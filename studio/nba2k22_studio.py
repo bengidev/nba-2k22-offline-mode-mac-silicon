@@ -706,9 +706,10 @@ async function pollState() {
     const pHook = document.getElementById("pillHook");
     pHook.textContent = "Cutscene Hook: " + (st.hook_gamemode_ok ? "Installed" : (alive ? "Error" : "Ready"));
     pHook.className = "pill " + (st.hook_gamemode_ok ? "ok" : "info");
+    const storeHooksReady = !!(st.hook_cart_ok && st.hook_anim_sync_ok && st.hook_inv_reset_ok);
     const pCart = document.getElementById("pillCartHook");
-    pCart.textContent = "Store Cart Hook: " + (st.hook_cart_ok ? "Installed" : (alive ? "Restart Game" : "Ready"));
-    pCart.className = "pill " + (st.hook_cart_ok ? "ok" : (alive ? "warn" : "info"));
+    pCart.textContent = "Store Cart Hook: " + (storeHooksReady ? "Installed" : (alive ? "Restart Game" : "Ready"));
+    pCart.className = "pill " + (storeHooksReady ? "ok" : (alive ? "warn" : "info"));
 
     document.getElementById("chkCutsceneBridge").checked = !!cfg.cutscene_bridge;
     document.getElementById("chkBypassClothes").checked = !!cfg.bypass_validate_clothes;
@@ -719,10 +720,10 @@ async function pollState() {
 
     const store = st.store || {};
     document.getElementById("storeLiveInfo").textContent = alive
-      ? (st.hook_cart_ok
-        ? `Store Hook active • Purchases: ${store.purchases_ok || 0} | Items granted: ${store.items_granted || 0} | Saved Store CRCs: ${store.saved_store_crcs || 0}`
-        : "Restart NBA 2K22 to activate the updated Offline Store Cart Hook in dinput8.dll.")
-      : "Offline Store Cart Hook: Ready (will activate on next game launch).";
+      ? (storeHooksReady
+        ? `Store & Anim Hooks active • Purchases: ${store.purchases_ok || 0} | Items granted: ${store.items_granted || 0} | Saved Store CRCs: ${store.saved_store_crcs || 0} | Saved Anim CRCs: ${store.saved_anim_crcs || 0}`
+        : "Restart NBA 2K22 to activate the updated Store Cart + Animation/Inventory Persistence Hooks in dinput8.dll.")
+      : "Offline Store & Animation Hooks: Ready (will activate on next game launch).";
 
     const cur = st.currency || {};
     document.getElementById("statSP").textContent = cur.sp_valid ? Number(cur.offline_sp).toLocaleString() : "-";
