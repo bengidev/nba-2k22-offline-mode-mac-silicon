@@ -25,7 +25,7 @@ Toolchain lengkap untuk menjalankan **NBA 2K22** secara offline di **macOS Apple
 
 4. **Sinkronisasi & Instalasi Mod NLSC Aman ([`scripts/`](./scripts))**
    - [`scripts/fetch_nlsc_chrome.mjs`](./scripts/fetch_nlsc_chrome.mjs) & [`scripts/install_nlsc_mods.sh`](./scripts/install_nlsc_mods.sh): Unduh & pasang `NBA2K22_Hook`, `Scripts.zip`, dan `NBA2K22 Tools` via Google Chrome CDP lokal (tanpa bypass CAPTCHA/login).
-   - [`scripts/sync_nlsc_content_mods.mjs`](./scripts/sync_nlsc_content_mods.mjs) & [`scripts/install_content_mods.py`](./scripts/install_content_mods.py): Unduh 5 kategori konten aman (`Shoes`, `FrontendArt`, `GameArt`, `Jerseys`, `Courts`), ekstrak terisolasi ke `NBA 2K22/mods/<Pack>/`, filter ketat hanya `.iff`, deteksi overlap antar-pack, dan hasilkan [`nlsc_mods_report.md`](./nlsc_mods_report.md).
+   - [`scripts/sync_nlsc_content_mods.mjs`](./scripts/sync_nlsc_content_mods.mjs) & [`scripts/install_content_mods.py`](./scripts/install_content_mods.py): Utilitas opsional untuk mengunduh kategori konten aman (`Shoes`, `FrontendArt`, `GameArt`, `Jerseys`, `Courts`), mengekstrak terisolasi ke `NBA 2K22/mods/<Pack>/`, memfilter ketat hanya `.iff`, mendeteksi overlap antar-pack, dan membuat laporan `nlsc_mods_report.md` saat dijalankan.
 
 ---
 
@@ -77,4 +77,3 @@ export CROSSOVER_BOTTLE_DIR="/path/ke/bottle"
 ## Dokumentasi Lanjutan
 - Panduan operasional & troubleshooting: [`README_MOD_SETUP.md`](./README_MOD_SETUP.md)
 - Desain teknis & alamat memori offline bridge: [`docs/superpowers/specs/2026-12-05-nba2k22-opsi2-crossover-cutscenes-design.md`](./docs/superpowers/specs/2026-12-05-nba2k22-opsi2-crossover-cutscenes-design.md)
-- Laporan instalasi 31 paket mod konten NLSC & daftar overlap: [`nlsc_mods_report.md`](./nlsc_mods_report.md)
