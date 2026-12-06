@@ -63,6 +63,8 @@ DEFAULT_CFG: dict[str, Any] = {
     "freeze_vc_val": 9999999,
     "auto_max_badges": 0,
     "offline_store_purchase": 1,
+    "offline_practice_fix": 1,
+    "max_all_include_ovr": 1,
 }
 
 
@@ -381,8 +383,11 @@ def apply_offline_cfg_if_needed(payload: dict[str, Any], bridge_alive: bool) -> 
         cfg["cutscene_bridge"] = 1
         cfg["bypass_validate_clothes"] = 1
         cfg["offline_store_purchase"] = 1
+        cfg["offline_practice_fix"] = 1
         cfg["freeze_sp_val"] = 9999999
         cfg["freeze_vc_val"] = 9999999
+        if "include_ovr" in payload:
+            cfg["max_all_include_ovr"] = 1 if int(payload["include_ovr"]) else 0
         changed = True
     elif action == "set_sp" and "amount" in payload:
         cfg["freeze_sp_val"] = int(payload["amount"])
@@ -579,15 +584,24 @@ HTML_PAGE = r"""<!doctype html>
           <div class="stat-box"><div class="stat-label">Global VC</div><div id="statVC" class="stat-val">-</div></div>
           <div class="stat-box"><div class="stat-label">Badge Points (F/S/P/D)</div><div id="statBadges" class="stat-val" style="font-size:15px;">-</div></div>
           <div class="stat-box"><div class="stat-label">Cutscene Hits</div><div id="statHits" class="stat-val">-</div></div>
+          <div class="stat-box" style="grid-column: 1 / -1;"><div class="stat-label">MyPLAYER OVR &amp; Upgrades</div><div id="statOVR" class="stat-val" style="font-size:17px;">-</div></div>
         </div>
         <p id="lastStatusText" class="hint" style="margin-top:10px;">Last status: -</p>
       </div>
 
       <div class="card">
         <h2>Quick Actions & Save Safety</h2>
-        <p class="hint">Maximize attribute SP, VC, MT, Tokens, Badge Upgrade Points (while a MyCAREER save is loaded), and enable the Cutscene Bridge plus ValidateClothes bypass in 1 click.</p>
+        <p class="hint">Maximize attribute SP, VC, MT, Tokens, Badge Upgrade Points (while a MyCAREER save is loaded), optionally set MyPLAYER OVR to 99, and enable the Cutscene Bridge plus ValidateClothes bypass in 1 click.</p>
+        <label class="toggle" style="margin-bottom:6px;">
+          <input id="chkMaxAllOvr" type="checkbox" checked onchange="saveConfig()" />
+          <strong>Include 99 OVR (Max Attributes to Build Cap)</strong>
+        </label>
+        <label class="toggle" style="margin-bottom:10px; color:var(--muted); font-size:12px;">
+          <input id="chkMaxAllUnlockCaps" type="checkbox" />
+          Also unlock all 19 attribute caps to 100% (Demigod Build)
+        </label>
         <div class="row">
-          <button class="btn primary" onclick="sendCmd({action:'max_all'})">Max All</button>
+          <button class="btn primary" onclick="runMaxAll()">Max All</button>
           <button class="btn good" onclick="backupSaves()">Backup Saves Now</button>
         </div>
         <div class="banner" style="margin-top:8px;">
@@ -636,6 +650,16 @@ HTML_PAGE = r"""<!doctype html>
         <label class="toggle" style="margin-top:6px;"><input id="chkOfflineStore" type="checkbox" onchange="saveConfig()" /> Enable Offline VC Store &amp; Cart Purchase Bypass</label>
         <p id="storeLiveInfo" class="hint" style="margin-top:6px;">Offline Store status: waiting for game...</p>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>MyPLAYER Attributes &amp; 99 OVR (Offline Progression Bypass)</h2>
+      <p class="hint">Manual upgrades in <em>Progression &rarr; Attributes</em> stall with <em>"Calculating upgrade cost. Please try again in a few moments."</em> when playing an online MyCAREER save offline (Mode 3 waits for 2K server VC pricing). Use the native actions below while a MyCAREER save is loaded to set all 19 upgradable attributes, <code>EndGameProgressPoints</code>, and synced <code>PLAYERDATA</code> ratings directly to <strong>99 OVR</strong>.</p>
+      <div class="row">
+        <button class="btn primary" onclick="sendCmd({action:'set_ovr_99', unlock_all_caps:0})">Set 99 OVR (Build Cap)</button>
+        <button class="btn secondary" onclick="sendCmd({action:'set_ovr_99', unlock_all_caps:1})">Set 99 OVR + Unlock All Caps</button>
+      </div>
+      <p id="ovrLiveInfo" class="hint" style="margin-top:8px;">Live OVR status: load a MyCAREER save to inspect or upgrade to 99 OVR.</p>
     </div>
 
     <div class="card">
@@ -722,7 +746,7 @@ HTML_PAGE = r"""<!doctype html>
     <div class="card">
       <div class="row" style="justify-content:space-between; align-items:flex-start;">
         <div>
-          <h2 style="margin-bottom:4px;">Tattoo Presets (8 Themes &times; 4 Body Scopes)</h2>
+          <h2 style="margin-bottom:4px;">Tattoo Presets (<span id="tattooThemeTotal">14</span> Themes &times; 4 Body Scopes)</h2>
           <p class="hint" style="margin-bottom:0;">Pre-calibrated dense bodysuit layouts using manifest-verified NBA 2K22 artwork IDs. Auto-backs up saves before applying, injects atomically, and persists locally across restarts.</p>
         </div>
         <div style="min-width:240px;">
@@ -731,10 +755,10 @@ HTML_PAGE = r"""<!doctype html>
       </div>
       <div class="row" style="justify-content:space-between; margin-top:10px; margin-bottom:6px;">
         <div id="tattooStylePills" class="pills" style="margin-bottom:0;">
-          <button class="pill-btn active" onclick="setTattooStyle('', this)">All Themes (8)</button>
-          <button class="pill-btn" onclick="setTattooStyle('greyscale', this)">Greyscale (4)</button>
-          <button class="pill-btn" onclick="setTattooStyle('color', this)">Full Color (3)</button>
-          <button class="pill-btn" onclick="setTattooStyle('blackwork', this)">Blackwork (1)</button>
+          <button id="pillStyleAll" class="pill-btn active" onclick="setTattooStyle('', this)">All Themes (14)</button>
+          <button id="pillStyleGrey" class="pill-btn" onclick="setTattooStyle('greyscale', this)">Greyscale (7)</button>
+          <button id="pillStyleColor" class="pill-btn" onclick="setTattooStyle('color', this)">Full Color (5)</button>
+          <button id="pillStyleBlack" class="pill-btn" onclick="setTattooStyle('blackwork', this)">Blackwork (2)</button>
         </div>
         <div class="row" style="gap:12px; margin-bottom:0;">
           <label class="toggle" style="font-size:12px; color:var(--muted);">
@@ -938,6 +962,14 @@ async function sendCmd(payload) {
   }
 }
 
+function runMaxAll() {
+  sendCmd({
+    action: "max_all",
+    include_ovr: document.getElementById("chkMaxAllOvr").checked ? 1 : 0,
+    unlock_all_caps: document.getElementById("chkMaxAllUnlockCaps").checked ? 1 : 0
+  });
+}
+
 function saveConfig() {
   sendCmd({
     action: "set_config",
@@ -948,7 +980,8 @@ function saveConfig() {
     freeze_vc: document.getElementById("chkFreezeVC").checked ? 1 : 0,
     freeze_vc_val: +val("inVC") || 9999999,
     auto_max_badges: document.getElementById("chkAutoBadges").checked ? 1 : 0,
-    offline_store_purchase: document.getElementById("chkOfflineStore").checked ? 1 : 0
+    offline_store_purchase: document.getElementById("chkOfflineStore").checked ? 1 : 0,
+    max_all_include_ovr: document.getElementById("chkMaxAllOvr").checked ? 1 : 0
   });
 }
 
@@ -1048,6 +1081,21 @@ async function pollState() {
     document.getElementById("chkFreezeVC").checked = !!cfg.freeze_vc;
     document.getElementById("chkAutoBadges").checked = !!cfg.auto_max_badges;
     document.getElementById("chkOfflineStore").checked = (cfg.offline_store_purchase === undefined) ? true : !!cfg.offline_store_purchase;
+    document.getElementById("chkMaxAllOvr").checked = (cfg.max_all_include_ovr === undefined) ? true : !!cfg.max_all_include_ovr;
+
+    const prog = st.progression || {};
+    const elStatOvr = document.getElementById("statOVR");
+    const elOvrInfo = document.getElementById("ovrLiveInfo");
+    if (alive && (!st.progression || prog.sigs_ok === false)) {
+      if (elStatOvr) elStatOvr.textContent = "Restart Game";
+      if (elOvrInfo) elOvrInfo.textContent = "Restart NBA 2K22 to activate the new 99 OVR progression support in dinput8.dll.";
+    } else if (prog.valid) {
+      if (elStatOvr) elStatOvr.textContent = `${prog.ovr} OVR (${prog.attrs_at_cap}/${prog.attrs_total} capped, ${prog.upgrades_left} left)`;
+      if (elOvrInfo) elOvrInfo.textContent = `Live OVR: ${prog.ovr} • Attributes at Cap: ${prog.attrs_at_cap}/${prog.attrs_total} • Remaining Upgrades: ${prog.upgrades_left} • EndGame Progress: ${Number(prog.endgame_progress || 0).toFixed(1)}`;
+    } else {
+      if (elStatOvr) elStatOvr.textContent = "-";
+      if (elOvrInfo) elOvrInfo.textContent = "Live OVR status: load a MyCAREER save to inspect or upgrade to 99 OVR.";
+    }
 
     const store = st.store || {};
     document.getElementById("storeLiveInfo").textContent = alive
@@ -1161,6 +1209,20 @@ async function loadTattooPresets() {
     tattooPresets = d.presets || [];
     tattooScopes = d.scopes || {};
     tattooZonesMeta = d.zones || [];
+    const nTotal = tattooPresets.length;
+    const nGrey = tattooPresets.filter(p => (p.style || "").toLowerCase() === "greyscale").length;
+    const nColor = tattooPresets.filter(p => (p.style || "").toLowerCase() === "color").length;
+    const nBlack = tattooPresets.filter(p => (p.style || "").toLowerCase() === "blackwork").length;
+    const elTot = document.getElementById("tattooThemeTotal");
+    if (elTot) elTot.textContent = String(nTotal);
+    const pAll = document.getElementById("pillStyleAll");
+    if (pAll) pAll.textContent = `All Themes (${nTotal})`;
+    const pGrey = document.getElementById("pillStyleGrey");
+    if (pGrey) pGrey.textContent = `Greyscale (${nGrey})`;
+    const pColor = document.getElementById("pillStyleColor");
+    if (pColor) pColor.textContent = `Full Color (${nColor})`;
+    const pBlack = document.getElementById("pillStyleBlack");
+    if (pBlack) pBlack.textContent = `Blackwork (${nBlack})`;
     const sel = document.getElementById("tatArtSelect");
     if (sel && sel.options.length <= 1) {
       (d.catalog || []).forEach(item => {

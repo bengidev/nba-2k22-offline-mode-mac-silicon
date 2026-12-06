@@ -14,6 +14,7 @@ typedef struct BridgeConfig {
     int auto_max_badges;
     int offline_store_purchase;
     int offline_practice_fix;
+    int max_all_include_ovr;
 } BridgeConfig;
 
 void Bridge_Start(HMODULE hModule);

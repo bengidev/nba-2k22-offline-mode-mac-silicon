@@ -440,6 +440,96 @@ static const uint8_t SIG_GET_CONTENT_SEASON[SIG_GET_CONTENT_SEASON_LEN] = {
 #define OFF_TPF_NPC_COUNT_388           0x388U
 #define OFF_TPF_NPC_COUNT_408           0x408U
 
+/* MyPLAYER Progression, Attributes & 99 OVR native helpers/offsets */
+#define OFF_CD_MYPLAYER_ROSTER_IDX      0x00U    /* uint16_t */
+#define OFF_CD_PROG_HEIGHT_TENTHS_MM    0x17964U /* uint16_t */
+#define OFF_CD_PROG_WEIGHT              0x17968U /* float */
+#define OFF_CD_ATTR_LEVELS              0x17974U /* uint8_t[24] */
+#define OFF_CD_ATTR_CAP_PCTS            0x1798cU /* float[24] */
+#define OFF_CD_PROG_CACHE_FLAGS         0x179fcU /* uint32_t */
+#define OFF_CD_ENDGAME_PROGRESS         0x17b0cU /* float */
+
+#define OFF_PD_MYPLAYER_DATA            0xe0U    /* MYPLAYER_DATA* */
+#define OFF_MPD_ENDGAME_PROGRESS        0x54U    /* float */
+
+#define ADDR_PTR_MODE_CTX               0x146327f58ULL
+#define ADDR_PTR_ACTIVE_MYPLAYER_PD     0x14630f848ULL
+#define ADDR_PTR_ROSTER_TABLE           0x146347720ULL /* +0x10 count, +0x18 entries, stride 0x4f0, +0x60 PLAYERDATA* */
+#define ROSTER_ENTRY_STRIDE             0x4f0U
+#define OFF_ROSTER_ENTRY_PD             0x60U
+#define ADDR_ENDGAME_OVR_TABLE          0x14683b468ULL /* 5 * 0x28 table; entry 4 min at 0x14683b50c */
+#define ADDR_ENDGAME_PROGRESS_MAX_I32   0x14683b530ULL /* int32 max EndGame progress */
+
+#define ADDR_IS_MAIN_THREAD             0x140bacf90ULL
+#define SIG_IS_MAIN_THREAD_LEN          16
+static const uint8_t SIG_IS_MAIN_THREAD[SIG_IS_MAIN_THREAD_LEN] = {
+    0x48, 0x83, 0xEC, 0x28, 0xE8, 0xA7, 0x6E, 0x2B,
+    0x01, 0x33, 0xC9, 0x3B, 0x05, 0x8F, 0x9F, 0xE4
+};
+
+#define ADDR_ATTR_HAS_LEVELS            0x1419571e0ULL
+#define SIG_ATTR_HAS_LEVELS_LEN         16
+static const uint8_t SIG_ATTR_HAS_LEVELS[SIG_ATTR_HAS_LEVELS_LEN] = {
+    0x48, 0x63, 0xC1, 0x48, 0x8D, 0x15, 0x16, 0x8E,
+    0x6A, 0xFE, 0x48, 0x63, 0x8C, 0x82, 0xE0, 0xA5
+};
+
+#define ADDR_ATTR_GET_CAP_LEVEL         0x1411cdf80ULL
+#define SIG_ATTR_GET_CAP_LEVEL_LEN      16
+static const uint8_t SIG_ATTR_GET_CAP_LEVEL[SIG_ATTR_GET_CAP_LEVEL_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
+    0xEC, 0x30, 0x48, 0x8B, 0x05, 0x17, 0xD5, 0x15
+};
+
+#define ADDR_ATTR_SET_LEVEL             0x141222210ULL
+#define SIG_ATTR_SET_LEVEL_LEN          16
+static const uint8_t SIG_ATTR_SET_LEVEL[SIG_ATTR_SET_LEVEL_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+    0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x70, 0x48
+};
+
+#define ADDR_ATTR_SET_LEVEL_CAP_PCT     0x141222e60ULL
+#define SIG_ATTR_SET_LEVEL_CAP_PCT_LEN  16
+static const uint8_t SIG_ATTR_SET_LEVEL_CAP_PCT[SIG_ATTR_SET_LEVEL_CAP_PCT_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x18, 0xF3, 0x0F, 0x11,
+    0x4C, 0x24, 0x10, 0x56, 0x57, 0x41, 0x54, 0x41
+};
+
+#define ADDR_GET_MAX_ENDGAME_PROGRESS   0x141954030ULL
+#define SIG_GET_MAX_ENDGAME_PROGRESS_LEN 12
+static const uint8_t SIG_GET_MAX_ENDGAME_PROGRESS[SIG_GET_MAX_ENDGAME_PROGRESS_LEN] = {
+    0x66, 0x0F, 0x6E, 0x05, 0xF8, 0x74, 0xEE, 0x04,
+    0x0F, 0x5B, 0xC0, 0xC3
+};
+
+#define ADDR_GET_OVERALL_DISPLAY        0x1411d2c90ULL
+#define SIG_GET_OVERALL_DISPLAY_LEN     16
+static const uint8_t SIG_GET_OVERALL_DISPLAY[SIG_GET_OVERALL_DISPLAY_LEN] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48,
+    0x89, 0x70, 0x10, 0x48, 0x89, 0x78, 0x18, 0x55
+};
+
+#define ADDR_SYNC_PROG_ATTRS_TO_PD      0x141210260ULL
+#define SIG_SYNC_PROG_ATTRS_TO_PD_LEN   16
+static const uint8_t SIG_SYNC_PROG_ATTRS_TO_PD[SIG_SYNC_PROG_ATTRS_TO_PD_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
+    0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57
+};
+
+#define ADDR_SYNC_PLAYERDATA_RATINGS    0x141171530ULL
+#define SIG_SYNC_PLAYERDATA_RATINGS_LEN 16
+static const uint8_t SIG_SYNC_PLAYERDATA_RATINGS[SIG_SYNC_PLAYERDATA_RATINGS_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x56, 0x48, 0x83,
+    0xEC, 0x20, 0x48, 0x8B, 0xF1, 0x48, 0x89, 0x7C
+};
+
+#define ADDR_GET_MODE_MYPLAYER_PD       0x1411d5e00ULL
+#define SIG_GET_MODE_MYPLAYER_PD_LEN    15
+static const uint8_t SIG_GET_MODE_MYPLAYER_PD[SIG_GET_MODE_MYPLAYER_PD_LEN] = {
+    0x48, 0x8B, 0x0D, 0x51, 0x21, 0x15, 0x05, 0x48,
+    0x8B, 0x01, 0x48, 0xFF, 0xA0, 0xA0, 0x02
+};
+
 /* Game modes */
 #define GAMEMODE_FRANCHISE      1
 #define GAMEMODE_MYCAREER       3

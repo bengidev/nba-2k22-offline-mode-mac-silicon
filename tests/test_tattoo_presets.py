@@ -26,7 +26,7 @@ EXPECTED_SCOPE_COUNTS = {
 
 class TattooPresetsTests(unittest.TestCase):
     def test_all_presets_and_scopes_valid(self) -> None:
-        self.assertEqual(len(tp.TATTOO_PRESETS), 8)
+        self.assertEqual(len(tp.TATTOO_PRESETS), 14)
         self.assertEqual(set(tp.TATTOO_PRESET_SCOPES.keys()), set(EXPECTED_SCOPE_COUNTS.keys()))
         tp.validate_all_presets()
 
@@ -69,14 +69,14 @@ class TattooPresetsTests(unittest.TestCase):
 
     def test_style_filtering_and_pack_serialization(self) -> None:
         all_presets = tp.list_tattoo_presets()
-        self.assertEqual(len(all_presets), 8)
+        self.assertEqual(len(all_presets), 14)
 
         grey = tp.list_tattoo_presets(style="greyscale")
         color = tp.list_tattoo_presets(style="color")
         black = tp.list_tattoo_presets(style="blackwork")
-        self.assertEqual(len(grey), 4)
-        self.assertEqual(len(color), 3)
-        self.assertEqual(len(black), 1)
+        self.assertEqual(len(grey), 7)
+        self.assertEqual(len(color), 5)
+        self.assertEqual(len(black), 2)
 
         preset = tp.get_tattoo_preset("japanese_irezumi_color", scope="legs_addon")
         self.assertFalse(preset["default_replace"])
@@ -115,7 +115,15 @@ class TattooPresetsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 tp.resolve_tattoo_color_style(invalid)
 
-        for pid in ("japanese_irezumi_greyscale", "dark_gothic_greyscale", "tribal_geometry_blackwork"):
+        for pid in (
+            "japanese_irezumi_greyscale",
+            "dark_gothic_greyscale",
+            "tribal_geometry_blackwork",
+            "hoop_royalty_greyscale",
+            "olympian_mythology_greyscale",
+            "celestial_angelic_greyscale",
+            "cyber_biomech_blackwork",
+        ):
             preset = tp.get_tattoo_preset(pid, scope="upper_body")
             self.assertEqual(preset["color_style"], 2, pid)
             self.assertEqual(preset["color_style_key"], "grayscale", pid)
@@ -128,9 +136,10 @@ class TattooPresetsTests(unittest.TestCase):
             ]
             self.assertTrue(all(ln.split()[7] == "2" for ln in lines), pid)
 
-        color_preset = tp.get_tattoo_preset("american_traditional_color", scope="upper_body")
-        self.assertEqual(color_preset["color_style"], 0)
-        self.assertTrue(all(slot["style"] == 0 for slot in color_preset["tattoos"]))
+        for pid in ("american_traditional_color", "hoop_royalty_color", "global_street_color"):
+            color_preset = tp.get_tattoo_preset(pid, scope="upper_body")
+            self.assertEqual(color_preset["color_style"], 0, pid)
+            self.assertTrue(all(slot["style"] == 0 for slot in color_preset["tattoos"]), pid)
 
         bw_override = tp.get_tattoo_preset("japanese_irezumi_greyscale", scope="sleeves_only", color_style="bw")
         self.assertEqual(bw_override["color_style"], 1)

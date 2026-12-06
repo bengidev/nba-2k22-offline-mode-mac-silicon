@@ -43,12 +43,13 @@ static int g_hook_prelude_practice_ok = 0;
 static int g_hook_story_practice_ok = 0;
 static int g_hook_ws_load_ok = 0;
 static int g_hook_season_clamp_ok = 0;
+static int g_prog_sigs_ok = 0;
 static int g_looyh_dinput8_chained = 0;
 static int g_looyh_d3d11_present = 0;
 static int g_nba2k_hook_loaded = 0;
 
 static int64_t g_last_cmd_seq = 0;
-static char g_last_status[256] = "Initializing bridge...";
+static char g_last_status[512] = "Initializing bridge...";
 
 static BridgeConfig g_cfg = {
     .cutscene_bridge = 1,
@@ -59,7 +60,8 @@ static BridgeConfig g_cfg = {
     .freeze_vc_val = 9999999LL,
     .auto_max_badges = 0,
     .offline_store_purchase = 1,
-    .offline_practice_fix = 1
+    .offline_practice_fix = 1,
+    .max_all_include_ovr = 1
 };
 
 /* Lock-free counters updated in Hook_GameMode_GetMode & Hook_CartUpdateState */
@@ -290,6 +292,12 @@ static int SafeWriteU32(uintptr_t addr, uint32_t val) {
     return 1;
 }
 
+static int SafeWriteFloat(uintptr_t addr, float val) {
+    uint32_t bits = 0;
+    memcpy(&bits, &val, sizeof(bits));
+    return SafeWriteU32(addr, bits);
+}
+
 static int SafeWriteI64(uintptr_t addr, int64_t val) {
     if (!IsWritablePtr(addr, sizeof(int64_t))) return 0;
     *(volatile int64_t*)addr = val;
@@ -308,6 +316,8 @@ static int SafeWriteU8(uintptr_t addr, uint8_t val) {
     return 1;
 }
 
+static void ServiceMainThreadProgressionTasks(int mode);
+
 /* Hook_GameMode_GetMode:
  * Intercepts 0x140ede630. Reads real mode from [0x14632b470]+4.
  * If real mode == CAREEROFFLINE (4) and cutscene_bridge is enabled,
@@ -317,6 +327,10 @@ __attribute__((noinline))
 static int Hook_GameMode_GetMode(void) {
     uint64_t mgr = *(const volatile uint64_t*)ADDR_PTR_GAMEMODE_MGR;
     int mode = mgr ? *(const volatile int*)(uintptr_t)(mgr + OFF_GAMEMODE_CURRENT) : 0;
+
+    if (g_prog_sigs_ok && (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
+        ServiceMainThreadProgressionTasks(mode);
+    }
 
     if (mode == GAMEMODE_CAREEROFFLINE && g_cfg.cutscene_bridge) {
         uintptr_t ra = (uintptr_t)__builtin_return_address(0);
@@ -2906,6 +2920,254 @@ static void PollTkWorldDiagnostics(TkWorldDiag *d) {
     }
 }
 
+/* MyPLAYER Progression, Attributes & 99 OVR main-thread bridge */
+typedef int   (*FnIsMainThread)(void);
+typedef int   (*FnAttrHasLevels)(int attr_idx);
+typedef int   (*FnAttrGetCapLevel)(int attr_idx);
+typedef void  (*FnAttrSetLevel)(int attr_idx, int level);
+typedef void  (*FnAttrSetLevelCapPct)(int attr_idx, float pct, int suppress_assert);
+typedef float (*FnGetMaxEndGameProgress)(void);
+typedef int   (*FnGetOverallDisplay)(const int *override_levels);
+typedef void  (*FnSyncProgAttrsToPD)(void *playerdata);
+typedef void  (*FnSyncPlayerDataRatings)(void *playerdata);
+typedef void* (*FnGetModeMyPlayerPD)(void);
+
+static volatile LONG g_attr_max_req_mode = 0; /* 0=idle, 1=build_cap_99, 2=unlock_all_caps_99 */
+static volatile LONG g_attr_max_in_progress = 0;
+static volatile LONG g_attr_max_done_seq = 0;
+static volatile LONG g_attr_max_last_ok = 0;
+static char g_attr_max_result_msg[192] = {0};
+
+static volatile LONG g_live_ovr_valid = 0;
+static volatile LONG g_live_ovr = 0;
+static volatile LONG g_live_attrs_at_cap = 0;
+static volatile LONG g_live_attrs_total = 0;
+static volatile LONG g_live_upgrades_left = 0;
+static volatile LONG g_live_endgame_x10 = 0;
+static volatile LONG64 g_live_ovr_last_tick = 0;
+
+static int VerifyProgressionSignatures(void) {
+    if (!VerifySignature("IsMainThread", ADDR_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD_LEN)) return 0;
+    if (!VerifySignature("GetAttrLevel", ADDR_GET_ATTR_LEVEL, SIG_GET_ATTR_LEVEL, SIG_GET_ATTR_LEVEL_LEN)) return 0;
+    if (!VerifySignature("AttrHasLevels", ADDR_ATTR_HAS_LEVELS, SIG_ATTR_HAS_LEVELS, SIG_ATTR_HAS_LEVELS_LEN)) return 0;
+    if (!VerifySignature("AttrGetCapLevel", ADDR_ATTR_GET_CAP_LEVEL, SIG_ATTR_GET_CAP_LEVEL, SIG_ATTR_GET_CAP_LEVEL_LEN)) return 0;
+    if (!VerifySignature("AttrSetLevel", ADDR_ATTR_SET_LEVEL, SIG_ATTR_SET_LEVEL, SIG_ATTR_SET_LEVEL_LEN)) return 0;
+    if (!VerifySignature("AttrSetLevelCapPct", ADDR_ATTR_SET_LEVEL_CAP_PCT, SIG_ATTR_SET_LEVEL_CAP_PCT, SIG_ATTR_SET_LEVEL_CAP_PCT_LEN)) return 0;
+    if (!VerifySignature("GetMaxEndGameProgress", ADDR_GET_MAX_ENDGAME_PROGRESS, SIG_GET_MAX_ENDGAME_PROGRESS, SIG_GET_MAX_ENDGAME_PROGRESS_LEN)) return 0;
+    if (!VerifySignature("GetOverallDisplay", ADDR_GET_OVERALL_DISPLAY, SIG_GET_OVERALL_DISPLAY, SIG_GET_OVERALL_DISPLAY_LEN)) return 0;
+    if (!VerifySignature("SyncProgAttrsToPD", ADDR_SYNC_PROG_ATTRS_TO_PD, SIG_SYNC_PROG_ATTRS_TO_PD, SIG_SYNC_PROG_ATTRS_TO_PD_LEN)) return 0;
+    if (!VerifySignature("SyncPlayerDataRatings", ADDR_SYNC_PLAYERDATA_RATINGS, SIG_SYNC_PLAYERDATA_RATINGS, SIG_SYNC_PLAYERDATA_RATINGS_LEN)) return 0;
+    if (!VerifySignature("GetModeMyPlayerPD", ADDR_GET_MODE_MYPLAYER_PD, SIG_GET_MODE_MYPLAYER_PD, SIG_GET_MODE_MYPLAYER_PD_LEN)) return 0;
+    BridgeLog("OK: Verified MyPLAYER progression/99-OVR signatures");
+    return 1;
+}
+
+static int IsProgressionDataReady(uintptr_t *out_cd) {
+    uintptr_t cd = GetCareerDataPtr();
+    if (!cd || !IsWritablePtr(cd + OFF_CD_PROG_BASE, 0x1c0)) return 0;
+
+    uint16_t height_tmm = 0;
+    float weight = 0.0f;
+    if (!SafeReadU16(cd + OFF_CD_PROG_HEIGHT_TENTHS_MM, &height_tmm) || height_tmm == 0) return 0;
+    if (!SafeReadFloat(cd + OFF_CD_PROG_WEIGHT, &weight) || weight <= 0.0f) return 0;
+
+    uint64_t mode_ctx = 0;
+    uint64_t vt = 0;
+    if (!SafeReadU64(ADDR_PTR_MODE_CTX, &mode_ctx) || mode_ctx == 0) return 0;
+    if (!SafeReadU64((uintptr_t)mode_ctx, &vt) || !IsReadablePtr((uintptr_t)vt, 0x580)) return 0;
+
+    if (out_cd) *out_cd = cd;
+    return 1;
+}
+
+static void RefreshLiveOvrStatsMainThread(uintptr_t cd) {
+    int ovr = ((FnGetOverallDisplay)ADDR_GET_OVERALL_DISPLAY)(NULL);
+    int total = 0;
+    int at_cap = 0;
+    int left = 0;
+    for (int i = 0; i < ATTR_MAX_COUNT; i++) {
+        if (!((FnAttrHasLevels)ADDR_ATTR_HAS_LEVELS)(i)) continue;
+        total++;
+        int cur = ((FnGetAttrLevel)ADDR_GET_ATTR_LEVEL)(i);
+        int cap = ((FnAttrGetCapLevel)ADDR_ATTR_GET_CAP_LEVEL)(i);
+        if (cur >= cap) {
+            at_cap++;
+        } else {
+            left += (cap - cur);
+        }
+    }
+    float eg = 0.0f;
+    SafeReadFloat(cd + OFF_CD_ENDGAME_PROGRESS, &eg);
+    if (eg < 0.0f) eg = 0.0f;
+    if (eg > 100000.0f) eg = 100000.0f;
+
+    InterlockedExchange(&g_live_ovr, (LONG)ovr);
+    InterlockedExchange(&g_live_attrs_at_cap, (LONG)at_cap);
+    InterlockedExchange(&g_live_attrs_total, (LONG)total);
+    InterlockedExchange(&g_live_upgrades_left, (LONG)left);
+    InterlockedExchange(&g_live_endgame_x10, (LONG)(eg * 10.0f + 0.5f));
+    InterlockedExchange(&g_live_ovr_valid, 1);
+}
+
+static void ApplyMaxAttributes99MainThread(int req_mode) {
+    uintptr_t cd = 0;
+    if (!IsProgressionDataReady(&cd)) {
+        snprintf(g_attr_max_result_msg, sizeof(g_attr_max_result_msg),
+                 "MyCAREER progression data not ready yet");
+        InterlockedExchange(&g_attr_max_last_ok, 0);
+        return;
+    }
+
+    int old_ovr = ((FnGetOverallDisplay)ADDR_GET_OVERALL_DISPLAY)(NULL);
+    int maxed_attrs = 0;
+    for (int i = 0; i < ATTR_MAX_COUNT; i++) {
+        if (!((FnAttrHasLevels)ADDR_ATTR_HAS_LEVELS)(i)) continue;
+        if (req_mode == 2) {
+            ((FnAttrSetLevelCapPct)ADDR_ATTR_SET_LEVEL_CAP_PCT)(i, 1.0f, 1);
+        }
+        int cap = ((FnAttrGetCapLevel)ADDR_ATTR_GET_CAP_LEVEL)(i);
+        if (cap < 25) cap = 25;
+        if (cap > 99) cap = 99;
+        ((FnAttrSetLevel)ADDR_ATTR_SET_LEVEL)(i, cap);
+        maxed_attrs++;
+    }
+
+    float max_eg = 0.0f;
+    if (IsReadablePtr(ADDR_ENDGAME_PROGRESS_MAX_I32, sizeof(int32_t))) {
+        max_eg = ((FnGetMaxEndGameProgress)ADDR_GET_MAX_ENDGAME_PROGRESS)();
+    }
+    if (max_eg <= 0.0f) {
+        int32_t min4 = 0;
+        SafeReadI32(ADDR_ENDGAME_OVR_TABLE + 4U * 0x28U + 4U, &min4);
+        max_eg = (min4 > 0) ? (float)(min4 + 100) : 1000.0f;
+    }
+    SafeWriteFloat(cd + OFF_CD_ENDGAME_PROGRESS, max_eg);
+
+    uintptr_t candidates[3] = {0, 0, 0};
+    uint64_t p1 = 0;
+    if (SafeReadU64(ADDR_PTR_ACTIVE_MYPLAYER_PD, &p1) && p1 != 0) {
+        candidates[0] = (uintptr_t)p1;
+    }
+    uintptr_t p2 = (uintptr_t)((FnGetModeMyPlayerPD)ADDR_GET_MODE_MYPLAYER_PD)();
+    if (p2 != 0) {
+        candidates[1] = p2;
+    }
+    uint16_t ridx = 0xFFFFU;
+    if (SafeReadU16(cd + OFF_CD_MYPLAYER_ROSTER_IDX, &ridx) && ridx != 0xFFFFU) {
+        uint64_t roster = 0;
+        if (SafeReadU64(ADDR_PTR_ROSTER_TABLE, &roster) && roster != 0 &&
+            IsReadablePtr((uintptr_t)roster, 0x20)) {
+            int32_t rcount = 0;
+            uint64_t rbase = 0;
+            if (SafeReadI32((uintptr_t)roster + 0x10U, &rcount) &&
+                SafeReadU64((uintptr_t)roster + 0x18U, &rbase) &&
+                rbase != 0 && (int32_t)ridx < rcount) {
+                uint64_t p3 = 0;
+                if (SafeReadU64((uintptr_t)rbase + (size_t)ridx * ROSTER_ENTRY_STRIDE + OFF_ROSTER_ENTRY_PD, &p3) && p3 != 0) {
+                    candidates[2] = (uintptr_t)p3;
+                }
+            }
+        }
+    }
+
+    int synced_pd = 0;
+    for (int idx = 0; idx < 3; idx++) {
+        uintptr_t pd = candidates[idx];
+        if (!pd) continue;
+        int dup = 0;
+        for (int j = 0; j < idx; j++) {
+            if (candidates[j] == pd) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+        uint64_t mpd = 0;
+        if (!SafeReadU64(pd + OFF_PD_MYPLAYER_DATA, &mpd) || mpd == 0) continue;
+        if (!IsWritablePtr((uintptr_t)mpd + OFF_MPD_ENDGAME_PROGRESS, sizeof(float))) continue;
+        ((FnSyncProgAttrsToPD)ADDR_SYNC_PROG_ATTRS_TO_PD)((void*)pd);
+        SafeWriteFloat((uintptr_t)mpd + OFF_MPD_ENDGAME_PROGRESS, max_eg);
+        ((FnSyncPlayerDataRatings)ADDR_SYNC_PLAYERDATA_RATINGS)((void*)pd);
+        synced_pd++;
+    }
+
+    RefreshLiveOvrStatsMainThread(cd);
+    int new_ovr = (int)InterlockedCompareExchange(&g_live_ovr, 0, 0);
+    snprintf(g_attr_max_result_msg, sizeof(g_attr_max_result_msg),
+             "99 OVR applied (%d -> %d OVR, %d attrs%s, EndGame=%.1f, synced %d PlayerData)",
+             old_ovr, new_ovr, maxed_attrs,
+             (req_mode == 2) ? " + caps unlocked" : " at build cap",
+             (double)max_eg, synced_pd);
+    InterlockedExchange(&g_attr_max_last_ok, 1);
+    BridgeLog("OK: %s", g_attr_max_result_msg);
+}
+
+__attribute__((noinline))
+static void ServiceMainThreadProgressionTasks(int mode) {
+    if (!g_prog_sigs_ok || (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE)) {
+        return;
+    }
+    LONG req = InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0);
+    ULONGLONG now = GetTickCount64();
+    int poll_due = (now >= (ULONGLONG)g_live_ovr_last_tick + 1000ULL);
+    if (!req && !poll_due) return;
+
+    if (InterlockedCompareExchange(&g_attr_max_in_progress, 1, 0) != 0) return;
+
+    if (((FnIsMainThread)ADDR_IS_MAIN_THREAD)() != 0) {
+        req = InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0);
+        if (req != 0) {
+            LONG claimed = InterlockedExchange(&g_attr_max_req_mode, 0);
+            if (claimed != 0) {
+                ApplyMaxAttributes99MainThread((int)claimed);
+                g_live_ovr_last_tick = (LONG64)now;
+                InterlockedIncrement(&g_attr_max_done_seq);
+            }
+        } else if (poll_due) {
+            g_live_ovr_last_tick = (LONG64)now;
+            uintptr_t cd = 0;
+            if (IsProgressionDataReady(&cd)) {
+                RefreshLiveOvrStatsMainThread(cd);
+            } else {
+                InterlockedExchange(&g_live_ovr_valid, 0);
+            }
+        }
+    }
+
+    InterlockedExchange(&g_attr_max_in_progress, 0);
+}
+
+static int RequestMaxAttributes99(int unlock_all_caps, char *msg, size_t msg_sz) {
+    if (!g_prog_sigs_ok || !g_hook_gamemode_ok) {
+        snprintf(msg, msg_sz, "Progression/99-OVR signatures not active (restart NBA 2K22)");
+        return 0;
+    }
+    int mode = GetRealGameMode();
+    if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
+        snprintf(msg, msg_sz, "Load a MyCAREER save first to set 99 OVR");
+        return 0;
+    }
+    if (GetCareerDataPtr() == 0) {
+        snprintf(msg, msg_sz, "CAREERMODE_DATA not active yet");
+        return 0;
+    }
+
+    LONG prev_seq = InterlockedCompareExchange(&g_attr_max_done_seq, 0, 0);
+    InterlockedExchange(&g_attr_max_req_mode, unlock_all_caps ? 2L : 1L);
+
+    for (int iter = 0; iter < 60; iter++) {
+        if (InterlockedCompareExchange(&g_attr_max_done_seq, 0, 0) != prev_seq) {
+            snprintf(msg, msg_sz, "%s", g_attr_max_result_msg);
+            return (int)InterlockedCompareExchange(&g_attr_max_last_ok, 0, 0);
+        }
+        Sleep(25);
+    }
+
+    InterlockedExchange(&g_attr_max_req_mode, 0);
+    snprintf(msg, msg_sz, "Timed out waiting for game main thread (unpause or enter MyCAREER menu)");
+    return 0;
+}
+
 static int SetOfflineSP(uint32_t amount, char *msg, size_t msg_sz) {
     uintptr_t obj = GetCareerCurrencyObjPtr();
     if (!obj) {
@@ -3169,7 +3431,8 @@ static void SaveBridgeConfig(void) {
         "  \"freeze_vc_val\": %lld,\n"
         "  \"auto_max_badges\": %d,\n"
         "  \"offline_store_purchase\": %d,\n"
-        "  \"offline_practice_fix\": %d\n"
+        "  \"offline_practice_fix\": %d,\n"
+        "  \"max_all_include_ovr\": %d\n"
         "}\n",
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
@@ -3179,7 +3442,8 @@ static void SaveBridgeConfig(void) {
         (long long)g_cfg.freeze_vc_val,
         g_cfg.auto_max_badges ? 1 : 0,
         g_cfg.offline_store_purchase ? 1 : 0,
-        g_cfg.offline_practice_fix ? 1 : 0
+        g_cfg.offline_practice_fix ? 1 : 0,
+        g_cfg.max_all_include_ovr ? 1 : 0
     );
     fclose(f);
     MoveFileExA(tmp, g_cfg_path, MOVEFILE_REPLACE_EXISTING);
@@ -3201,6 +3465,7 @@ static void LoadBridgeConfig(void) {
     if (JsonGetI64(txt, "auto_max_badges", &v)) g_cfg.auto_max_badges = (v != 0);
     if (JsonGetI64(txt, "offline_store_purchase", &v)) g_cfg.offline_store_purchase = (v != 0);
     if (JsonGetI64(txt, "offline_practice_fix", &v)) g_cfg.offline_practice_fix = (v != 0);
+    if (JsonGetI64(txt, "max_all_include_ovr", &v)) g_cfg.max_all_include_ovr = (v != 0);
     free(txt);
 }
 
@@ -3222,7 +3487,7 @@ static void ProcessPendingCommand(void) {
         return;
     }
 
-    char msg[256] = {0};
+    char msg[512] = {0};
     if (strcmp(action, "set_config") == 0) {
         int64_t v = 0;
         if (JsonGetI64(txt, "cutscene_bridge", &v)) g_cfg.cutscene_bridge = (v != 0);
@@ -3237,6 +3502,7 @@ static void ProcessPendingCommand(void) {
         if (JsonGetI64(txt, "auto_max_badges", &v)) g_cfg.auto_max_badges = (v != 0);
         if (JsonGetI64(txt, "offline_store_purchase", &v)) g_cfg.offline_store_purchase = (v != 0);
         if (JsonGetI64(txt, "offline_practice_fix", &v)) g_cfg.offline_practice_fix = (v != 0);
+        if (JsonGetI64(txt, "max_all_include_ovr", &v)) g_cfg.max_all_include_ovr = (v != 0);
         SaveBridgeConfig();
         snprintf(msg, sizeof(msg), "Configuration updated");
     } else if (strcmp(action, "set_sp") == 0) {
@@ -3265,6 +3531,11 @@ static void ProcessPendingCommand(void) {
         if (JsonGetI64(txt, "extra_per_cat", &v)) extra = v;
         SetBadgePointsSafe(cats, (int)extra, msg, sizeof(msg));
     } else if (strcmp(action, "max_all") == 0) {
+        int64_t include_ovr = g_cfg.max_all_include_ovr ? 1 : 0;
+        int64_t unlock_caps = 0;
+        if (JsonGetI64(txt, "include_ovr", &include_ovr)) g_cfg.max_all_include_ovr = (include_ovr != 0);
+        JsonGetI64(txt, "unlock_all_caps", &unlock_caps);
+
         g_cfg.cutscene_bridge = 1;
         g_cfg.bypass_validate_clothes = 1;
         g_cfg.offline_store_purchase = 1;
@@ -3274,12 +3545,21 @@ static void ProcessPendingCommand(void) {
         ApplyValidateClothesBypass(1);
         SaveBridgeConfig();
 
-        char m1[64] = {0}, m2[64] = {0}, m3[96] = {0};
+        char m1[64] = {0}, m2[64] = {0}, m3[96] = {0}, m4[192] = {0};
         SetOfflineSP(9999999U, m1, sizeof(m1));
         SetOnlineCurrencies(9999999LL, 9999999LL, 9999LL, m2, sizeof(m2));
         int max_cats[4] = {60, 60, 60, 60};
         SetBadgePointsSafe(max_cats, 40, m3, sizeof(m3));
-        snprintf(msg, sizeof(msg), "Max All: %s | %s | %s", m1, m2, m3);
+        if (include_ovr != 0) {
+            RequestMaxAttributes99(unlock_caps != 0, m4, sizeof(m4));
+            snprintf(msg, sizeof(msg), "Max All: %s | %s | %s | %s", m1, m2, m3, m4);
+        } else {
+            snprintf(msg, sizeof(msg), "Max All: %s | %s | %s", m1, m2, m3);
+        }
+    } else if (strcmp(action, "set_ovr_99") == 0) {
+        int64_t unlock_caps = 0;
+        JsonGetI64(txt, "unlock_all_caps", &unlock_caps);
+        RequestMaxAttributes99(unlock_caps != 0, msg, sizeof(msg));
     } else if (strcmp(action, "set_prelude_over") == 0) {
         int64_t val = 1;
         JsonGetI64(txt, "value", &val);
@@ -3608,6 +3888,22 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         tk->college_practice_flag
     );
 
+    int prog_valid = 0;
+    int prog_ovr = 0;
+    int prog_at_cap = 0;
+    int prog_total = 0;
+    int prog_left = 0;
+    double prog_eg = 0.0;
+    if ((mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE) && cd != 0 &&
+        InterlockedCompareExchange(&g_live_ovr_valid, 0, 0) != 0) {
+        prog_valid = 1;
+        prog_ovr = (int)InterlockedCompareExchange(&g_live_ovr, 0, 0);
+        prog_at_cap = (int)InterlockedCompareExchange(&g_live_attrs_at_cap, 0, 0);
+        prog_total = (int)InterlockedCompareExchange(&g_live_attrs_total, 0, 0);
+        prog_left = (int)InterlockedCompareExchange(&g_live_upgrades_left, 0, 0);
+        prog_eg = (double)InterlockedCompareExchange(&g_live_endgame_x10, 0, 0) / 10.0;
+    }
+
     fprintf(f,
         "    \"m7_probe\": {\n"
         "      \"valid\": %s,\n"
@@ -3645,6 +3941,15 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "      \"first_stuck_child_name\": \"%s\"\n"
         "    }\n"
         "  },\n"
+        "  \"progression\": {\n"
+        "    \"sigs_ok\": %s,\n"
+        "    \"valid\": %s,\n"
+        "    \"ovr\": %d,\n"
+        "    \"attrs_at_cap\": %d,\n"
+        "    \"attrs_total\": %d,\n"
+        "    \"upgrades_left\": %d,\n"
+        "    \"endgame_progress\": %.1f\n"
+        "  },\n"
         "  \"config\": {\n"
         "    \"cutscene_bridge\": %d,\n"
         "    \"bypass_validate_clothes\": %d,\n"
@@ -3654,7 +3959,8 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"freeze_vc_val\": %lld,\n"
         "    \"auto_max_badges\": %d,\n"
         "    \"offline_store_purchase\": %d,\n"
-        "    \"offline_practice_fix\": %d\n"
+        "    \"offline_practice_fix\": %d,\n"
+        "    \"max_all_include_ovr\": %d\n"
         "  },\n"
         "  \"last_cmd_seq\": %lld,\n"
         "  \"last_status\": \"%s\"\n"
@@ -3692,6 +3998,13 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         m7.stuck_child_count,
         (unsigned)m7.first_stuck_child_crc,
         m7.first_stuck_child_name,
+        g_prog_sigs_ok ? "true" : "false",
+        prog_valid ? "true" : "false",
+        prog_ovr,
+        prog_at_cap,
+        prog_total,
+        prog_left,
+        prog_eg,
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
         g_cfg.freeze_sp ? 1 : 0,
@@ -3701,6 +4014,7 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         g_cfg.auto_max_badges ? 1 : 0,
         g_cfg.offline_store_purchase ? 1 : 0,
         g_cfg.offline_practice_fix ? 1 : 0,
+        g_cfg.max_all_include_ovr ? 1 : 0,
         (long long)g_last_cmd_seq,
         g_last_status
     );
@@ -3802,6 +4116,7 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_hook_cart_ok = InstallCartPurchaseHook();
     g_hook_anim_sync_ok = InstallAnimSyncHook();
     g_hook_inv_reset_ok = InstallInvResetHook();
+    g_prog_sigs_ok = VerifyProgressionSignatures();
     InstallTattooHooks();
     LoadOfflineTattoos();
     g_hook_netmode_ok = InstallGetArenaNetModeHook();
