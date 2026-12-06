@@ -103,7 +103,7 @@ typedef struct TattooSlotRaw {
     uint8_t  pos_y;      /* +0x11 */
     uint8_t  scale_x;    /* +0x12 */
     uint8_t  scale_y;    /* +0x13 */
-    uint32_t rot_zone;   /* +0x14: byte0=rot_u8, bits 24..27=zone(0..6), bits 28..31=style(0) */
+    uint32_t rot_zone;   /* +0x14: byte0=rot_u8, bits 24..27=zone(0..6), bits 28..31=style(0..7) */
     uint32_t id_flags;   /* +0x18: bits 0..10=tattoo_id (1..1163, 0=empty) */
     uint32_t pad1c;      /* +0x1c */
 } TattooSlotRaw;
@@ -117,6 +117,7 @@ typedef struct TattooSlotSpec {
     float sx;
     float sy;
     float rot;
+    int   style;
 } TattooSlotSpec;
 
 typedef void (*FnTattooClear)(void *slot);
@@ -144,6 +145,22 @@ static void *g_tattoo_rts[4] = { NULL, NULL, NULL, NULL };
 static volatile LONG g_tattoo_rts_ready = 0;
 static volatile LONG g_tattoo_rts_attempted = 0;
 static volatile LONG64 g_tattoo_live_hits = 0;
+static volatile LONG64 g_tattoo_get_next_hits = 0;
+static volatile LONG64 g_tattoo_use_live_hits = 0;
+static volatile LONG64 g_tattoo_composited_hits = 0;
+static volatile LONG   g_tattoo_diag_log_count = 0;
+static volatile LONG   g_tattoo_getrt_logged_mask = 0;
+static volatile LONG   g_tattoo_composited_logged_mask = 0;
+static volatile LONG   g_tattoo_usels_logged_mask = 0;
+static volatile LONG   g_tattoo_diag_part = -1;
+static volatile LONG   g_tattoo_diag_slots = 0;
+static volatile LONG   g_tattoo_diag_tex_nonnull = 0;
+static volatile LONG   g_tattoo_diag_tex_ready = 0;
+static volatile LONG   g_tattoo_diag_tex0_status = -1;
+static volatile LONG   g_tattoo_diag_tex0_res_state = -1;
+static volatile LONG   g_tattoo_diag_tex0_arc_ok = 0;
+static volatile LONG   g_tattoo_diag_scene_ok = 0;
+static volatile LONG   g_tattoo_diag_static_baked_ok = 0;
 static CRITICAL_SECTION g_tat_cs;
 static int g_tat_cs_init = 0;
 
@@ -1015,6 +1032,45 @@ static int IsMyPlayerRenderInfo(const void *player_ri) {
     return (head == (uint64_t)(uintptr_t)&g_live_tattoo_nodes[0]);
 }
 
+static int InspectTattooDb(int sample_id, char *out_name, size_t out_sz) {
+    if (out_name && out_sz > 0) {
+        snprintf(out_name, out_sz, "%s", "<null>");
+    }
+    if (!IsReadablePtr(ADDR_TATTOO_DB_TABLE, (TATTOO_MAX_ID + 1) * sizeof(uint64_t))) {
+        return 0;
+    }
+
+    int loaded = 0;
+    for (int i = 1; i <= TATTOO_MAX_ID; i++) {
+        uint64_t entry = 0;
+        if (SafeReadU64(ADDR_TATTOO_DB_TABLE + (size_t)i * sizeof(uint64_t), &entry) && entry != 0) {
+            loaded++;
+        }
+    }
+
+    if (out_name && out_sz > 1 && sample_id >= 1 && sample_id <= TATTOO_MAX_ID) {
+        uint64_t entry = 0;
+        uint64_t name_ptr = 0;
+        if (SafeReadU64(ADDR_TATTOO_DB_TABLE + (size_t)sample_id * sizeof(uint64_t), &entry) &&
+            entry != 0 &&
+            SafeReadU64((uintptr_t)entry + 0x10U, &name_ptr) &&
+            name_ptr != 0) {
+            size_t limit = out_sz - 1U;
+            if (limit > 48U) limit = 48U;
+            size_t pos = 0;
+            while (pos < limit) {
+                uint8_t ch = 0;
+                if (!SafeReadU8((uintptr_t)name_ptr + pos, &ch) || ch == 0U) {
+                    break;
+                }
+                out_name[pos++] = (ch >= 32U && ch < 127U) ? (char)ch : '?';
+            }
+            out_name[pos] = '\0';
+        }
+    }
+    return loaded;
+}
+
 static void EnsureTattooRTsOnRenderThread(void) {
     if (InterlockedCompareExchange(&g_tattoo_rts_ready, 0, 0) != 0) return;
     if (InterlockedCompareExchange(&g_tattoo_rts_attempted, 0, 0) != 0) return;
@@ -1055,11 +1111,13 @@ static void EnsureTattooRTsOnRenderThread(void) {
 
             if (rt0 && rt1 && rt2 && rt3) {
                 InterlockedExchange(&g_tattoo_rts_ready, 1);
-                BridgeLog("OK: Allocated 4 native live tattoo GPU render targets (%p, %p, %p, %p)",
-                          g_tattoo_rts[0], g_tattoo_rts[1], g_tattoo_rts[2], g_tattoo_rts[3]);
+                BridgeLog("OK: Allocated 4 native live tattoo GPU render targets (%p, %p, %p, %p) tid=%lu",
+                          g_tattoo_rts[0], g_tattoo_rts[1], g_tattoo_rts[2], g_tattoo_rts[3],
+                          (unsigned long)GetCurrentThreadId());
             } else {
-                BridgeLog("WARN: CreateTattooRTs returned incomplete RTs (%p, %p, %p, %p)",
-                          g_tattoo_rts[0], g_tattoo_rts[1], g_tattoo_rts[2], g_tattoo_rts[3]);
+                BridgeLog("WARN: CreateTattooRTs returned incomplete RTs (%p, %p, %p, %p) tid=%lu",
+                          g_tattoo_rts[0], g_tattoo_rts[1], g_tattoo_rts[2], g_tattoo_rts[3],
+                          (unsigned long)GetCurrentThreadId());
             }
         }
     }
@@ -1077,8 +1135,30 @@ static void* Hook_Provider_GetRT(void *self, void *player_ri, int part_idx) {
     EnsureTattooRTsOnRenderThread();
     if (InterlockedCompareExchange(&g_tattoo_rts_ready, 0, 0) == 0) return NULL;
 
-    InterlockedIncrement64(&g_tattoo_live_hits);
+    LONG64 hits = InterlockedIncrement64(&g_tattoo_live_hits);
+    LONG bit = 1L << part_idx;
+    if ((InterlockedOr(&g_tattoo_getrt_logged_mask, bit) & bit) == 0 &&
+        InterlockedIncrement(&g_tattoo_diag_log_count) <= 32) {
+        BridgeLog("TATTOO_DIAG GetRT: part=%d ri=%p rt=%p tid=%lu hits=%lld",
+                  part_idx, player_ri, g_tattoo_rts[part_idx],
+                  (unsigned long)GetCurrentThreadId(), (long long)hits);
+    }
     return g_tattoo_rts[part_idx];
+}
+
+__attribute__((noinline))
+static void Hook_Provider_OnRTComposited(void *self, void *player_ri, int part_idx) {
+    (void)self;
+    LONG64 hits = InterlockedIncrement64(&g_tattoo_composited_hits);
+    if (part_idx >= 0 && part_idx <= 3) {
+        LONG bit = 1L << part_idx;
+        if ((InterlockedOr(&g_tattoo_composited_logged_mask, bit) & bit) == 0 &&
+            InterlockedIncrement(&g_tattoo_diag_log_count) <= 32) {
+            BridgeLog("TATTOO_DIAG OnRTComposited: part=%d ri=%p myplayer=%d tid=%lu hits=%lld",
+                      part_idx, player_ri, IsMyPlayerRenderInfo(player_ri),
+                      (unsigned long)GetCurrentThreadId(), (long long)hits);
+        }
+    }
 }
 
 __attribute__((noinline))
@@ -1096,12 +1176,125 @@ static const void* Hook_Provider_GetNextTattoo(void *self, void *player_ri, cons
     if (IsMyPlayerRenderInfo(player_ri)) {
         if (InterlockedCompareExchange(&g_live_tattoo_count, 0, 0) > 0 &&
             (g_live_tattoo_nodes[0].id_flags & 0x7FFU) != 0U) {
+            InterlockedIncrement64(&g_tattoo_get_next_hits);
             return &g_live_tattoo_nodes[0];
         }
         return NULL;
     }
 
     return ((FnProviderGetNext)ADDR_DEFAULT_PROVIDER_VT80)(self, player_ri, NULL);
+}
+
+static void TraceCompositorUseLiveSlots(const void *comp, int part_idx, int32_t slot_count, uintptr_t ra) {
+    InterlockedIncrement64(&g_tattoo_use_live_hits);
+    if (part_idx < 0 || part_idx > 3) return;
+
+    int stage = 4;
+    const char *stage_name = "OTHER";
+    if (ra >= VA_USELIVE_ALLOC_LO && ra <= VA_USELIVE_ALLOC_HI) {
+        stage = 0;
+        stage_name = "ALLOC";
+    } else if (ra >= VA_USELIVE_VT138_LO && ra <= VA_USELIVE_VT138_HI) {
+        stage = 1;
+        stage_name = "VT138";
+    } else if (ra >= VA_USELIVE_POPULATE_LO && ra <= VA_USELIVE_POPULATE_HI) {
+        stage = 2;
+        stage_name = "POPULATE";
+    } else if (ra >= VA_USELIVE_DRAW_LO && ra <= VA_USELIVE_DRAW_HI) {
+        stage = 3;
+        stage_name = "DRAW";
+    }
+
+    LONG sbit = 1L << (stage * 4 + part_idx);
+    LONG prev_mask = InterlockedOr(&g_tattoo_usels_logged_mask, sbit);
+    int first_for_pair = ((prev_mask & sbit) == 0);
+    if (stage != 3 && !first_for_pair) {
+        return;
+    }
+
+    uint64_t rt = 0, scene = 0, static_baked = 0, arc = 0;
+    uintptr_t static_off = (part_idx == 0) ? OFF_COMP_HEADNECK_STATIC_BAKED : OFF_COMP_BODY_STATIC_BAKED;
+    SafeReadU64((uintptr_t)comp + OFF_COMP_RT, &rt);
+    SafeReadU64((uintptr_t)comp + OFF_COMP_SCENE, &scene);
+    SafeReadU64((uintptr_t)comp + static_off, &static_baked);
+    SafeReadU64(ADDR_TATTOO_ARCHIVE_PTR, &arc);
+
+    int slot0_id = 0, slot0_zone = -1, slot0_style = 0;
+    uintptr_t slots_off = (part_idx == 0) ? OFF_COMP_HEADNECK_SLOTS : OFF_COMP_BODY_SLOTS;
+    if (slot_count > 0 && IsReadablePtr((uintptr_t)comp + slots_off, sizeof(TattooSlotRaw))) {
+        TattooSlotRaw s0;
+        memcpy(&s0, (const void*)((uintptr_t)comp + slots_off), sizeof(s0));
+        uint32_t rz = s0.rot_zone;
+        slot0_id = (int)(s0.id_flags & 0x7FFU);
+        slot0_zone = (int)((int32_t)(rz << 4) >> 28);
+        slot0_style = (int)((int32_t)rz >> 28);
+    }
+
+    int tex_nonnull = 0, tex_ready = 0, tex0_arc_ok = 0;
+    int32_t tex0_status = -1, tex0_res_state = -1;
+    uint32_t tex0_hash = 0;
+    if (stage == 3) {
+        uintptr_t tex_arr_off = (part_idx == 0) ? OFF_COMP_HEADNECK_TEX_ARR : OFF_COMP_BODY_TEX_ARR;
+        int scan_n = slot_count;
+        if (scan_n < 0) scan_n = 0;
+        if (scan_n > TATTOO_MAX_SLOTS) scan_n = TATTOO_MAX_SLOTS;
+        for (int i = 0; i < scan_n; i++) {
+            uint64_t tex_ptr = 0;
+            if (!SafeReadU64((uintptr_t)comp + tex_arr_off + (size_t)i * sizeof(uint64_t), &tex_ptr) || tex_ptr == 0) {
+                continue;
+            }
+            tex_nonnull++;
+            int32_t st = -1;
+            if (SafeReadI32((uintptr_t)tex_ptr + OFF_BLTSRC_STATUS, &st) && st == 2) {
+                tex_ready++;
+            }
+            if (tex_nonnull == 1) {
+                tex0_status = st;
+                SafeReadU32((uintptr_t)tex_ptr + OFF_BLTSRC_TEX_HASH, &tex0_hash);
+                uint64_t pkg = 0;
+                if (SafeReadU64((uintptr_t)tex_ptr + OFF_BLTSRC_PKG, &pkg) && pkg != 0) {
+                    uint64_t res = 0;
+                    if (SafeReadU64((uintptr_t)pkg + 0x28U, &res) && res != 0) {
+                        SafeReadI32((uintptr_t)res + 0x30U, &tex0_res_state);
+                        uint64_t rarc = 0;
+                        if (SafeReadU64((uintptr_t)res + 0x38U, &rarc) && rarc != 0) {
+                            tex0_arc_ok = 1;
+                        }
+                    }
+                }
+            }
+        }
+        InterlockedExchange(&g_tattoo_diag_part, (LONG)part_idx);
+        InterlockedExchange(&g_tattoo_diag_slots, (LONG)slot_count);
+        InterlockedExchange(&g_tattoo_diag_tex_nonnull, (LONG)tex_nonnull);
+        InterlockedExchange(&g_tattoo_diag_tex_ready, (LONG)tex_ready);
+        InterlockedExchange(&g_tattoo_diag_tex0_status, (LONG)tex0_status);
+        InterlockedExchange(&g_tattoo_diag_tex0_res_state, (LONG)tex0_res_state);
+        InterlockedExchange(&g_tattoo_diag_tex0_arc_ok, (LONG)tex0_arc_ok);
+        InterlockedExchange(&g_tattoo_diag_scene_ok, scene ? 1L : 0L);
+        InterlockedExchange(&g_tattoo_diag_static_baked_ok, static_baked ? 1L : 0L);
+    }
+
+    int db_entries = -1;
+    char db_name[64] = "-";
+    if (stage == 2 || stage == 3) {
+        db_entries = InspectTattooDb(slot0_id > 0 ? slot0_id : 86, db_name, sizeof(db_name));
+    }
+
+    if (first_for_pair && InterlockedIncrement(&g_tattoo_diag_log_count) <= 32) {
+        BridgeLog(
+            "TATTOO_DIAG UseLiveSlots[%s]: part=%d slots=%d rt=%p scene=%p static=%p arc=%p "
+            "db=%d(%s) s0=(id=%d z=%d st=%d) tex=(nn=%d rdy=%d st=%d h=0x%08x rSt=%d rArc=%d) "
+            "ra=0x%llx tid=%lu",
+            stage_name, part_idx, (int)slot_count,
+            (void*)(uintptr_t)rt, (void*)(uintptr_t)scene,
+            (void*)(uintptr_t)static_baked, (void*)(uintptr_t)arc,
+            db_entries, db_name,
+            slot0_id, slot0_zone, slot0_style,
+            tex_nonnull, tex_ready, (int)tex0_status, (unsigned)tex0_hash,
+            (int)tex0_res_state, tex0_arc_ok,
+            (unsigned long long)ra, (unsigned long)GetCurrentThreadId());
+    }
 }
 
 __attribute__((noinline))
@@ -1123,32 +1316,42 @@ static int Hook_Compositor_UseLiveSlots(void *comp) {
     const void *ri = NULL;
     if (vt == (uintptr_t)VTABLE_COMP_HEADNECK) {
         part_idx = 0;
-        if (IsReadablePtr((uintptr_t)comp + 0x350U, sizeof(int32_t))) {
-            slot_count = *(const volatile int32_t*)((uintptr_t)comp + 0x350U);
+        if (IsReadablePtr((uintptr_t)comp + OFF_COMP_HEADNECK_SLOT_COUNT, sizeof(int32_t))) {
+            slot_count = *(const volatile int32_t*)((uintptr_t)comp + OFF_COMP_HEADNECK_SLOT_COUNT);
         }
-        if (IsReadablePtr((uintptr_t)comp + 0xfd8U, sizeof(uint64_t))) {
-            ri = *(const void * const volatile *)((uintptr_t)comp + 0xfd8U);
+        if (IsReadablePtr((uintptr_t)comp + OFF_COMP_HEADNECK_RI, sizeof(uint64_t))) {
+            ri = *(const void * const volatile *)((uintptr_t)comp + OFF_COMP_HEADNECK_RI);
         }
     } else if (vt == (uintptr_t)VTABLE_COMP_ARMS ||
                vt == (uintptr_t)VTABLE_COMP_CHEST ||
                vt == (uintptr_t)VTABLE_COMP_LEGS) {
         part_idx = (vt == (uintptr_t)VTABLE_COMP_ARMS) ? 1 : (vt == (uintptr_t)VTABLE_COMP_CHEST ? 2 : 3);
-        if (IsReadablePtr((uintptr_t)comp + 0x104U, sizeof(int32_t))) {
-            slot_count = *(const volatile int32_t*)((uintptr_t)comp + 0x104U);
+        if (IsReadablePtr((uintptr_t)comp + OFF_COMP_BODY_SLOT_COUNT, sizeof(int32_t))) {
+            slot_count = *(const volatile int32_t*)((uintptr_t)comp + OFF_COMP_BODY_SLOT_COUNT);
         }
-        if (IsReadablePtr((uintptr_t)comp + 0xe90U, sizeof(uint64_t))) {
-            ri = *(const void * const volatile *)((uintptr_t)comp + 0xe90U);
+        if (IsReadablePtr((uintptr_t)comp + OFF_COMP_BODY_RI, sizeof(uint64_t))) {
+            ri = *(const void * const volatile *)((uintptr_t)comp + OFF_COMP_BODY_RI);
         }
     } else {
         return 0;
     }
 
-    if (slot_count > 0) return 1;
-    LONG mask = InterlockedCompareExchange(&g_live_tattoo_part_mask, 0, 0);
-    if ((mask & (1L << part_idx)) != 0 && IsMyPlayerRenderInfo(ri)) {
-        return 1;
+    int matched = 0;
+    if (slot_count > 0) {
+        matched = 1;
+    } else {
+        LONG mask = InterlockedCompareExchange(&g_live_tattoo_part_mask, 0, 0);
+        if ((mask & (1L << part_idx)) != 0 && IsMyPlayerRenderInfo(ri)) {
+            matched = 1;
+        }
     }
-    return 0;
+    if (!matched) {
+        return 0;
+    }
+
+    uintptr_t ra = (uintptr_t)__builtin_return_address(0);
+    TraceCompositorUseLiveSlots(comp, part_idx, slot_count, ra);
+    return 1;
 }
 
 static int InstallTattooHooks(void) {
@@ -1187,6 +1390,7 @@ static int InstallTattooHooks(void) {
 
     memcpy(g_custom_provider_vt, (const void*)ADDR_DEFAULT_PROVIDER_VTABLE, 18 * sizeof(void*));
     g_custom_provider_vt[14] = (void*)(uintptr_t)&Hook_Provider_GetRT;          /* +0x70 */
+    g_custom_provider_vt[15] = (void*)(uintptr_t)&Hook_Provider_OnRTComposited; /* +0x78 */
     g_custom_provider_vt[16] = (void*)(uintptr_t)&Hook_Provider_GetNextTattoo;  /* +0x80 */
     *(volatile uint64_t*)ADDR_DEFAULT_PROVIDER_OBJ = (uint64_t)(uintptr_t)g_custom_provider_vt;
     g_hook_tattoo_provider_ok = 1;
@@ -1204,13 +1408,19 @@ static int InstallTattooHooks(void) {
     return 1;
 }
 
+static int ClampTattooStyle(int st) {
+    return (st < 0 || st > 7) ? 0 : st;
+}
+
 static void EncodeTattooSlot(TattooSlotRaw *dst, const TattooSlotSpec *s) {
     memset(dst, 0, sizeof(*dst));
     ((FnTattooClear)ADDR_TATTOO_CLEAR)(dst);
     ((FnTattooSetPos)ADDR_TATTOO_SET_POS)(dst, s->x, s->y);
     ((FnTattooSetScale)ADDR_TATTOO_SET_SCALE)(dst, s->sx, s->sy);
     ((FnTattooSetRotDeg)ADDR_TATTOO_SET_ROT_DEG)(dst, s->rot);
-    dst->rot_zone = (dst->rot_zone & 0x00FFFFFFU) | (((uint32_t)(s->zone & 0xF)) << 24);
+    uint32_t zone_bits  = ((uint32_t)(s->zone & 0xF)) << 24;
+    uint32_t style_bits = ((uint32_t)(ClampTattooStyle(s->style) & 0x7)) << 28;
+    dst->rot_zone = (dst->rot_zone & 0x00FFFFFFU) | zone_bits | style_bits;
     dst->id_flags = (dst->id_flags & ~0x7FFU) | ((uint32_t)(s->id & 0x7FF));
 }
 
@@ -1318,8 +1528,9 @@ static int SaveOfflineTattoosLocked(void) {
     fprintf(f, "# scope=%s\n", g_active_scope);
     for (int i = 0; i < g_saved_tattoo_count; i++) {
         const TattooSlotSpec *s = &g_saved_tattoos[i];
-        fprintf(f, "%d %d %.6f %.6f %.6f %.6f %.3f\n",
-                s->zone, s->id, (double)s->x, (double)s->y, (double)s->sx, (double)s->sy, (double)s->rot);
+        fprintf(f, "%d %d %.6f %.6f %.6f %.6f %.3f %d\n",
+                s->zone, s->id, (double)s->x, (double)s->y, (double)s->sx, (double)s->sy,
+                (double)s->rot, ClampTattooStyle(s->style));
     }
     fclose(f);
     MoveFileExA(tmp, g_tattoo_persist_path, MOVEFILE_REPLACE_EXISTING);
@@ -1363,8 +1574,9 @@ static void WriteTattooSlotsJsonLocked(void) {
             ((FnTattooGetRotDeg)ADDR_TATTOO_GET_ROT_DEG)(&g_live_tattoo_nodes[i], &qrot);
         }
         fprintf(f,
-            "    {\"slot\": %d, \"zone\": %d, \"id\": %d, \"x\": %.4f, \"y\": %.4f, \"sx\": %.4f, \"sy\": %.4f, \"rot\": %.2f}%s\n",
+            "    {\"slot\": %d, \"zone\": %d, \"id\": %d, \"style\": %d, \"x\": %.4f, \"y\": %.4f, \"sx\": %.4f, \"sy\": %.4f, \"rot\": %.2f}%s\n",
             i, g_saved_tattoos[i].zone, g_saved_tattoos[i].id,
+            ClampTattooStyle(g_saved_tattoos[i].style),
             (double)qx, (double)qy, (double)qsx, (double)qsy, (double)qrot,
             (i + 1 < count) ? "," : ""
         );
@@ -1403,6 +1615,8 @@ static int ParseTattooLinesFile(const char *path,
     if (out_replace) *out_replace = 1;
 
     int count = 0;
+    int default_style = 0;
+    int explicit_default_style = 0;
     char line[256];
     while (fgets(line, sizeof(line), f)) {
         char *p = line;
@@ -1411,24 +1625,40 @@ static int ParseTattooLinesFile(const char *path,
         if (*p == '#') {
             p++;
             while (*p == ' ' || *p == '\t') p++;
-            if (strncmp(p, "preset=", 7) == 0 && out_preset) {
-                SanitizeToken(p + 7, out_preset, preset_sz);
+            if (strncmp(p, "preset=", 7) == 0) {
+                char preset_tok[64] = {0};
+                SanitizeToken(p + 7, preset_tok, sizeof(preset_tok));
+                if (out_preset && preset_sz > 0) {
+                    snprintf(out_preset, preset_sz, "%s", preset_tok);
+                }
+                if (!explicit_default_style &&
+                    (strstr(preset_tok, "greyscale") != NULL ||
+                     strstr(preset_tok, "grayscale") != NULL ||
+                     strstr(preset_tok, "blackwork") != NULL)) {
+                    default_style = 2;
+                }
             } else if (strncmp(p, "scope=", 6) == 0 && out_scope) {
                 SanitizeToken(p + 6, out_scope, scope_sz);
             } else if (strncmp(p, "replace=", 8) == 0 && out_replace) {
                 *out_replace = (atoi(p + 8) != 0) ? 1 : 0;
+            } else if (strncmp(p, "color_style=", 12) == 0) {
+                default_style = ClampTattooStyle(atoi(p + 12));
+                explicit_default_style = 1;
             }
             continue;
         }
         if (count >= max_slots) break;
 
-        int zone = -1, id = 0;
+        int zone = -1, id = 0, style = default_style;
         double x = 0.0, y = 0.0, sx = 0.25, sy = 0.25, rot = 0.0;
-        if (sscanf(p, "%d %d %lf %lf %lf %lf %lf", &zone, &id, &x, &y, &sx, &sy, &rot) < 6) {
+        int fields = sscanf(p, "%d %d %lf %lf %lf %lf %lf %d",
+                            &zone, &id, &x, &y, &sx, &sy, &rot, &style);
+        if (fields < 6) {
             continue;
         }
         if (zone < 0 || zone > 6 || id < 1 || id > TATTOO_MAX_ID) continue;
 
+        memset(&out_slots[count], 0, sizeof(out_slots[count]));
         out_slots[count].zone = zone;
         out_slots[count].id = id;
         out_slots[count].x = ClampFloat((float)x, -1.0f, 1.0f);
@@ -1436,6 +1666,7 @@ static int ParseTattooLinesFile(const char *path,
         out_slots[count].sx = ClampFloat((float)sx, 0.1f, 5.0f);
         out_slots[count].sy = ClampFloat((float)sy, 0.1f, 5.0f);
         out_slots[count].rot = NormalizeRotDeg((float)rot);
+        out_slots[count].style = (fields >= 8) ? ClampTattooStyle(style) : default_style;
         count++;
     }
     fclose(f);
@@ -1542,6 +1773,7 @@ static int InjectTattooCommand(const TattooSlotSpec *spec, int slot_idx, char *m
     clean.sx = ClampFloat(clean.sx, 0.1f, 5.0f);
     clean.sy = ClampFloat(clean.sy, 0.1f, 5.0f);
     clean.rot = NormalizeRotDeg(clean.rot);
+    clean.style = ClampTattooStyle(clean.style);
 
     EnterCriticalSection(&g_tat_cs);
     int target_slot = slot_idx;
@@ -1560,8 +1792,8 @@ static int InjectTattooCommand(const TattooSlotSpec *spec, int slot_idx, char *m
     WriteTattooSlotsJsonLocked();
     LeaveCriticalSection(&g_tat_cs);
 
-    snprintf(msg, msg_sz, "Injected tattoo id=%d zone=%d at slot %d (total=%d/100)",
-             clean.id, clean.zone, target_slot, total);
+    snprintf(msg, msg_sz, "Injected tattoo id=%d zone=%d style=%d at slot %d (total=%d/100)",
+             clean.id, clean.zone, clean.style, target_slot, total);
     return 1;
 }
 
@@ -3069,11 +3301,13 @@ static void ProcessPendingCommand(void) {
         ClearTattoosCommand(msg, sizeof(msg));
     } else if (strcmp(action, "tattoo_inject") == 0) {
         TattooSlotSpec spec;
-        int64_t zone = 0, id = 0, slot_idx = -1;
+        memset(&spec, 0, sizeof(spec));
+        int64_t zone = 0, id = 0, slot_idx = -1, style = 0;
         double x = 0.0, y = 0.0, scale = 0.25, sx = 0.0, sy = 0.0, rot = 0.0;
         JsonGetI64(txt, "zone", &zone);
         JsonGetI64(txt, "tattoo_id", &id);
         JsonGetI64(txt, "slot", &slot_idx);
+        JsonGetI64(txt, "style", &style);
         JsonGetDouble(txt, "x", &x);
         JsonGetDouble(txt, "y", &y);
         if (!JsonGetDouble(txt, "scale", &scale)) scale = 0.25;
@@ -3087,6 +3321,7 @@ static void ProcessPendingCommand(void) {
         spec.sx = (float)sx;
         spec.sy = (float)sy;
         spec.rot = (float)rot;
+        spec.style = ClampTattooStyle((int)style);
         InjectTattooCommand(&spec, (int)slot_idx, msg, sizeof(msg));
     } else if (strcmp(action, "tattoo_remove") == 0) {
         int64_t slot_idx = -1;
@@ -3158,6 +3393,10 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         }
     }
 
+    int tat_db_entries = InspectTattooDb(86, NULL, 0);
+    uint64_t tat_arc = 0;
+    SafeReadU64(ADDR_TATTOO_ARCHIVE_PTR, &tat_arc);
+
     FILE *f = fopen(g_state_tmp_path, "wb");
     if (!f) return;
 
@@ -3193,6 +3432,20 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"max_slots\": %d,\n"
         "    \"rts_ready\": %s,\n"
         "    \"live_hits\": %lld,\n"
+        "    \"get_next_hits\": %lld,\n"
+        "    \"use_live_hits\": %lld,\n"
+        "    \"composited_hits\": %lld,\n"
+        "    \"db_entries\": %d,\n"
+        "    \"arc_ready\": %s,\n"
+        "    \"diag_part\": %ld,\n"
+        "    \"diag_slots\": %ld,\n"
+        "    \"diag_tex_nonnull\": %ld,\n"
+        "    \"diag_tex_ready\": %ld,\n"
+        "    \"diag_tex0_status\": %ld,\n"
+        "    \"diag_tex0_res_state\": %ld,\n"
+        "    \"diag_tex0_arc_ok\": %ld,\n"
+        "    \"diag_scene_ok\": %ld,\n"
+        "    \"diag_static_baked_ok\": %ld,\n"
         "    \"active_preset\": \"%s\",\n"
         "    \"active_scope\": \"%s\"\n"
         "  },\n"
@@ -3241,6 +3494,20 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         TATTOO_MAX_SLOTS,
         g_tattoo_rts_ready ? "true" : "false",
         (long long)g_tattoo_live_hits,
+        (long long)g_tattoo_get_next_hits,
+        (long long)g_tattoo_use_live_hits,
+        (long long)g_tattoo_composited_hits,
+        tat_db_entries,
+        tat_arc ? "true" : "false",
+        (long)g_tattoo_diag_part,
+        (long)g_tattoo_diag_slots,
+        (long)g_tattoo_diag_tex_nonnull,
+        (long)g_tattoo_diag_tex_ready,
+        (long)g_tattoo_diag_tex0_status,
+        (long)g_tattoo_diag_tex0_res_state,
+        (long)g_tattoo_diag_tex0_arc_ok,
+        (long)g_tattoo_diag_scene_ok,
+        (long)g_tattoo_diag_static_baked_ok,
         g_active_preset,
         g_active_scope,
         story_valid ? "true" : "false",

@@ -242,6 +242,31 @@ static const uint8_t SIG_MARK_USERDATA_DIRTY[SIG_MARK_USERDATA_DIRTY_LEN] = {
 #define VTABLE_COMP_CHEST               0x1422cdec0ULL  /* count@+0x104, ri@+0xe90 */
 #define VTABLE_COMP_LEGS                0x1422ce268ULL  /* count@+0x104, ri@+0xe90 */
 #define OFF_PLAYER_RI_SKINDATA          0x98U
+#define ADDR_TATTOO_DB_TABLE            0x146279790ULL  /* TattooDbEntry*[1164], populated by 0x140ffa8e0 */
+#define ADDR_TATTOO_ARCHIVE_PTR         0x14627cac8ULL  /* cached player_tattoos archive ptr (0x140fe07b0) */
+#define OFF_COMP_RT                     0xa0U
+#define OFF_COMP_SCENE                  0xd8U
+#define OFF_COMP_HEADNECK_SLOT_COUNT    0x350U
+#define OFF_COMP_HEADNECK_SLOTS         0x358U
+#define OFF_COMP_HEADNECK_RI            0xfd8U
+#define OFF_COMP_HEADNECK_TEX_ARR       0x10c0U
+#define OFF_COMP_HEADNECK_STATIC_BAKED  0x13e8U
+#define OFF_COMP_BODY_SLOT_COUNT        0x104U
+#define OFF_COMP_BODY_SLOTS             0x110U
+#define OFF_COMP_BODY_RI                0xe90U
+#define OFF_COMP_BODY_TEX_ARR           0xea0U
+#define OFF_COMP_BODY_STATIC_BAKED      0x11c0U
+#define OFF_BLTSRC_TEX_HASH             0x144U
+#define OFF_BLTSRC_STATUS               0x148U  /* 2 = loaded/ready in BLT_SOURCE_TEXTURE::GetTex */
+#define OFF_BLTSRC_PKG                  0x150U  /* pkg -> +0x28 res -> +0x30 state(1), +0x38 arc */
+#define VA_USELIVE_ALLOC_LO             0x14034ced0ULL
+#define VA_USELIVE_ALLOC_HI             0x14034d1bfULL
+#define VA_USELIVE_VT138_LO             0x14034fe40ULL
+#define VA_USELIVE_VT138_HI             0x140350079ULL
+#define VA_USELIVE_POPULATE_LO          0x140350180ULL
+#define VA_USELIVE_POPULATE_HI          0x140351de0ULL
+#define VA_USELIVE_DRAW_LO              0x140351df0ULL
+#define VA_USELIVE_DRAW_HI              0x1403529efULL
 
 /* Online Store & Cart globals/offsets */
 #define ADDR_CART_COUNT             0x1463aa428ULL  /* int32_t */

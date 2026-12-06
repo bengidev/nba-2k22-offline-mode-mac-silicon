@@ -43,6 +43,87 @@ ZONE_DEFAULTS: dict[int, tuple[float, float, float]] = {
     6: (-0.47, 0.31, 0.25),
 }
 
+# Verified NBA 2K22 native GPU compositor shader color-style modes
+# (NBA2K22.exe 0x1424ab6c0..0x1424ab6f8, stored in TattooSlotRaw.rot_zone bits 28..31)
+TATTOO_COLOR_STYLES: dict[int, tuple[str, str]] = {
+    0: ("color", "Full Color"),
+    1: ("bw", "Black & White"),
+    2: ("grayscale", "Grayscale"),
+    3: ("color_faded", "Color (Faded)"),
+    4: ("bw_faded", "Black & White (Faded)"),
+    5: ("tint_blue", "Blue Tint"),
+    6: ("tint_red", "Red Tint"),
+    7: ("tint_green", "Green Tint"),
+}
+_COLOR_STYLE_ALIASES: dict[str, int] = {
+    "color": 0,
+    "full_color": 0,
+    "fullcolor": 0,
+    "bw": 1,
+    "b&w": 1,
+    "black_white": 1,
+    "blackwhite": 1,
+    "black_&_white": 1,
+    "grayscale": 2,
+    "greyscale": 2,
+    "gray": 2,
+    "grey": 2,
+    "blackwork": 2,
+    "color_faded": 3,
+    "faded_color": 3,
+    "bw_faded": 4,
+    "faded_bw": 4,
+    "grayscale_faded": 4,
+    "greyscale_faded": 4,
+    "tint_blue": 5,
+    "blue": 5,
+    "tint_red": 6,
+    "red": 6,
+    "tint_green": 7,
+    "green": 7,
+}
+_PRESET_STYLE_DEFAULT_COLOR_STYLE: dict[str, int] = {
+    "color": 0,
+    "greyscale": 2,
+    "blackwork": 2,
+}
+
+
+def resolve_tattoo_color_style(value: int | str | None, *, default: int = 0) -> int:
+    """Normalize a tattoo color-style ID or alias to NBA 2K22 shader index 0..7."""
+    if isinstance(default, bool) or not isinstance(default, int) or not (0 <= default <= 7):
+        raise ValueError(f"Invalid default tattoo color style: {default!r}")
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid tattoo color style: {value!r}")
+    if value is None:
+        return default
+    if isinstance(value, int):
+        if 0 <= value <= 7:
+            return value
+        raise ValueError(f"Tattoo color style {value} out of range (expected 0..7)")
+
+    token = str(value).strip().lower().lstrip("_").replace("-", "_").replace(" ", "_")
+    if token in ("", "auto", "default"):
+        return default
+    if token in _COLOR_STYLE_ALIASES:
+        return _COLOR_STYLE_ALIASES[token]
+    try:
+        idx = int(token, 10)
+    except ValueError as exc:
+        valid = ", ".join(k for k, _ in TATTOO_COLOR_STYLES.values())
+        raise ValueError(f"Unknown tattoo color style {value!r}. Valid styles: {valid} (or 0..7)") from exc
+    if 0 <= idx <= 7:
+        return idx
+    raise ValueError(f"Tattoo color style {idx} out of range (expected 0..7)")
+
+
+def list_tattoo_color_styles() -> list[dict[str, Any]]:
+    """Return ordered metadata for NBA 2K22's 8 native GPU shader tattoo color styles."""
+    return [
+        {"id": sid, "key": key, "label": label}
+        for sid, (key, label) in TATTOO_COLOR_STYLES.items()
+    ]
+
 # Manifest-verified NBA 2K22 artwork tattoo IDs (NBA2K22.exe table 0x14377ff20 + NBA 2K22/manifest).
 # Missing asset IDs such as 143 (reaper_BW) and 1133..1136 are intentionally excluded.
 NBA2K22_ART_CATALOG: dict[int, tuple[str, str]] = {
@@ -872,8 +953,13 @@ TATTOO_PRESETS: tuple[dict[str, Any], ...] = (
 )
 
 
-def _enrich_preset(raw: dict[str, Any], *, scope: str = "upper_body") -> dict[str, Any]:
-    """Return a deep copy of a preset filtered to `scope` and enriched with scope metadata."""
+def _enrich_preset(
+    raw: dict[str, Any],
+    *,
+    scope: str = "upper_body",
+    color_style: int | str | None = None,
+) -> dict[str, Any]:
+    """Return a deep copy of a preset filtered to `scope` and enriched with scope & shader style metadata."""
     resolved_scope = resolve_tattoo_preset_scope(scope)
     allowed_zones = set(TATTOO_PRESET_SCOPES[resolved_scope]["zones"])
     copy = deepcopy(raw)
@@ -886,11 +972,24 @@ def _enrich_preset(raw: dict[str, Any], *, scope: str = "upper_body") -> dict[st
         )
         for scope_key, scope_def in TATTOO_PRESET_SCOPES.items()
     }
+    default_cs = _PRESET_STYLE_DEFAULT_COLOR_STYLE.get(str(copy.get("style", "color")).strip().lower(), 0)
+    explicit_cs = color_style is not None and (
+        isinstance(color_style, int)
+        or str(color_style).strip().lower() not in ("", "auto", "default")
+    )
+    effective_cs = resolve_tattoo_color_style(color_style, default=default_cs)
+
     tattoos = [
         entry
         for entry in all_tattoos
         if ZONE_NAMES[resolve_tattoo_zone(entry["zone"])] in allowed_zones
     ]
+    for entry in tattoos:
+        if explicit_cs:
+            entry["style"] = effective_cs
+        else:
+            entry["style"] = resolve_tattoo_color_style(entry.get("style"), default=effective_cs)
+
     copy["tattoos"] = tattoos
     copy["slot_count"] = len(tattoos)
     copy["zones"] = list(dict.fromkeys(ZONE_NAMES[resolve_tattoo_zone(t["zone"])] for t in tattoos))
@@ -898,6 +997,9 @@ def _enrich_preset(raw: dict[str, Any], *, scope: str = "upper_body") -> dict[st
     copy["scope_label"] = TATTOO_PRESET_SCOPES[resolved_scope]["label"]
     copy["default_replace"] = bool(TATTOO_PRESET_SCOPES[resolved_scope]["default_clear_existing"])
     copy["scopes"] = scopes
+    copy["color_style"] = effective_cs
+    copy["color_style_key"] = TATTOO_COLOR_STYLES[effective_cs][0]
+    copy["color_style_label"] = TATTOO_COLOR_STYLES[effective_cs][1]
     return copy
 
 
@@ -1033,7 +1135,12 @@ def list_tattoo_presets(*, scope: str = "upper_body", style: str | None = None) 
     return results
 
 
-def get_tattoo_preset(preset_id: str, *, scope: str = "upper_body") -> dict[str, Any]:
+def get_tattoo_preset(
+    preset_id: str,
+    *,
+    scope: str = "upper_body",
+    color_style: int | str | None = None,
+) -> dict[str, Any]:
     """Look up a built-in tattoo preset by ID and `scope`, or raise ValueError."""
     resolved_scope = resolve_tattoo_preset_scope(scope)
     token = str(preset_id or "").strip().lower()
@@ -1041,7 +1148,7 @@ def get_tattoo_preset(preset_id: str, *, scope: str = "upper_body") -> dict[str,
         raise ValueError("Missing required tattoo preset ID")
     for preset in TATTOO_PRESETS:
         if preset["id"].lower() == token:
-            return _enrich_preset(preset, scope=resolved_scope)
+            return _enrich_preset(preset, scope=resolved_scope, color_style=color_style)
     valid = ", ".join(p["id"] for p in TATTOO_PRESETS)
     raise ValueError(f"Unknown tattoo preset {preset_id!r}. Valid presets: {valid}")
 
@@ -1052,8 +1159,10 @@ def format_tattoo_pack_file(
     scope: str = "upper_body",
     *,
     replace: bool = True,
+    default_style: int | str = 0,
 ) -> str:
-    """Serialize tattoo slots to the Companion Bridge batch line format."""
+    """Serialize tattoo slots to the Companion Bridge 8-column batch line format."""
+    fallback_style = resolve_tattoo_color_style(default_style, default=0)
     lines = [
         f"# preset={preset_id or 'custom'}",
         f"# scope={scope or 'custom'}",
@@ -1069,7 +1178,8 @@ def format_tattoo_pack_file(
         sx = _clamp(float(entry.get("sx", entry.get("scale", 0.25))), MIN_SCALE, MAX_SCALE)
         sy = _clamp(float(entry.get("sy", entry.get("scale", sx))), MIN_SCALE, MAX_SCALE)
         rot = float(entry.get("rot", entry.get("rotation", 0.0))) % 360.0
-        lines.append(f"{zid} {tid} {x:.6f} {y:.6f} {sx:.6f} {sy:.6f} {rot:.3f}")
+        st = resolve_tattoo_color_style(entry.get("style"), default=fallback_style)
+        lines.append(f"{zid} {tid} {x:.6f} {y:.6f} {sx:.6f} {sy:.6f} {rot:.3f} {st}")
     return "\n".join(lines) + "\n"
 
 

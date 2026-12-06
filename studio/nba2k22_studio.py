@@ -111,6 +111,8 @@ def parse_offline_tattoos_file(path: Path) -> tuple[str, str, list[dict[str, Any
         return "", "", []
     preset = ""
     scope = ""
+    default_style = 0
+    explicit_default_style = False
     slots: list[dict[str, Any]] = []
     for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
         line = raw_line.strip()
@@ -120,8 +122,19 @@ def parse_offline_tattoos_file(path: Path) -> tuple[str, str, list[dict[str, Any
             body = line[1:].strip()
             if body.startswith("preset="):
                 preset = body[7:].strip()
+                ptok = preset.lower()
+                if not explicit_default_style and (
+                    "greyscale" in ptok or "grayscale" in ptok or "blackwork" in ptok
+                ):
+                    default_style = 2
             elif body.startswith("scope="):
                 scope = body[6:].strip()
+            elif body.startswith("color_style="):
+                try:
+                    default_style = tp.resolve_tattoo_color_style(body[12:].strip(), default=0)
+                    explicit_default_style = True
+                except ValueError:
+                    pass
             continue
         parts = line.split()
         if len(parts) < 6:
@@ -136,12 +149,20 @@ def parse_offline_tattoos_file(path: Path) -> tuple[str, str, list[dict[str, Any
             rot = float(parts[6]) if len(parts) >= 7 else 0.0
         except ValueError:
             continue
+        if len(parts) >= 8:
+            try:
+                st = tp.resolve_tattoo_color_style(parts[7], default=default_style)
+            except ValueError:
+                st = default_style
+        else:
+            st = default_style
         if zid not in tp.ZONE_NAMES or not (1 <= tid <= tp.TATTOO_MAX_ID):
             continue
         slots.append({
             "slot": len(slots),
             "zone": zid,
             "id": tid,
+            "style": st,
             "x": x,
             "y": y,
             "sx": sx,
@@ -156,6 +177,10 @@ def parse_offline_tattoos_file(path: Path) -> tuple[str, str, list[dict[str, Any
 def enrich_tattoo_slot_row(raw: dict[str, Any], idx: int | None = None) -> dict[str, Any]:
     zid = tp.resolve_tattoo_zone(raw.get("zone", 0))
     tid = int(raw.get("id", raw.get("tattoo_id", 0)))
+    try:
+        st = tp.resolve_tattoo_color_style(raw.get("style", 0), default=0)
+    except ValueError:
+        st = 0
     sx = float(raw.get("sx", raw.get("scale", 0.25)))
     sy = float(raw.get("sy", sx))
     rot = float(raw.get("rot", raw.get("rotation", 0.0)))
@@ -165,6 +190,8 @@ def enrich_tattoo_slot_row(raw: dict[str, Any], idx: int | None = None) -> dict[
         "zone": zid,
         "zone_name": tp.ZONE_NAMES.get(zid, f"zone_{zid}"),
         "id": tid,
+        "style": st,
+        "style_label": tp.TATTOO_COLOR_STYLES[st][1],
         "name": art[0] if art else f"tattoo_{tid}",
         "label": art[1] if art else f"Tattoo #{tid}",
         "x": round(float(raw.get("x", 0.0)), 4),
@@ -187,6 +214,7 @@ def write_offline_tattoos_and_slots(
         {
             "zone": tp.resolve_tattoo_zone(s["zone"]),
             "tattoo_id": int(s.get("id", s.get("tattoo_id"))),
+            "style": tp.resolve_tattoo_color_style(s.get("style", 0), default=0),
             "x": float(s["x"]),
             "y": float(s["y"]),
             "sx": float(s.get("sx", s.get("scale", 0.25))),
@@ -708,10 +736,26 @@ HTML_PAGE = r"""<!doctype html>
           <button class="pill-btn" onclick="setTattooStyle('color', this)">Full Color (3)</button>
           <button class="pill-btn" onclick="setTattooStyle('blackwork', this)">Blackwork (1)</button>
         </div>
-        <label class="toggle" style="font-size:12px; color:var(--muted);">
-          <input id="chkTattooReplace" type="checkbox" checked />
-          Replace existing (for Upper Body &amp; Sleeves; Full Body always replaces; + Add Legs appends)
-        </label>
+        <div class="row" style="gap:12px; margin-bottom:0;">
+          <label class="toggle" style="font-size:12px; color:var(--muted);">
+            Ink Shader:
+            <select id="tattooColorMode" style="width:auto; padding:4px 8px; font-size:12px;">
+              <option value="auto" selected>Auto (Match Preset)</option>
+              <option value="2">Grayscale (_grayscale)</option>
+              <option value="1">Black &amp; White (_bw)</option>
+              <option value="4">B&amp;W Faded (_bw_faded)</option>
+              <option value="0">Full Color (_color)</option>
+              <option value="3">Color Faded (_color_faded)</option>
+              <option value="5">Blue Tint (_tint_blue)</option>
+              <option value="6">Red Tint (_tint_red)</option>
+              <option value="7">Green Tint (_tint_green)</option>
+            </select>
+          </label>
+          <label class="toggle" style="font-size:12px; color:var(--muted);">
+            <input id="chkTattooReplace" type="checkbox" checked />
+            Replace existing (for Upper Body &amp; Sleeves; Full Body always replaces; + Add Legs appends)
+          </label>
+        </div>
       </div>
       <div id="tattooStatusBanner" class="banner" style="margin-top:8px;">
         Tattoo status: loading...
@@ -759,6 +803,18 @@ HTML_PAGE = r"""<!doctype html>
               <option value="6">6 - Head / Neck</option>
               <option value="4">4 - Left Leg</option>
               <option value="5">5 - Right Leg</option>
+            </select>
+          </label>
+          <label class="field">Ink Style
+            <select id="inTatStyle">
+              <option value="0" selected>0 - Full Color</option>
+              <option value="2">2 - Grayscale</option>
+              <option value="1">1 - Black &amp; White</option>
+              <option value="3">3 - Color Faded</option>
+              <option value="4">4 - B&amp;W Faded</option>
+              <option value="5">5 - Blue Tint</option>
+              <option value="6">6 - Red Tint</option>
+              <option value="7">7 - Green Tint</option>
             </select>
           </label>
           <label class="field">Slot (opt) <input id="inTatSlot" type="number" min="0" max="99" placeholder="Auto" /></label>
@@ -1165,12 +1221,14 @@ function renderTattooPresets() {
 async function applyTattooPreset(presetId, scope) {
   const chkReplace = document.getElementById("chkTattooReplace").checked;
   const replace = (scope === "full_body") ? true : (scope === "legs_addon" ? false : chkReplace);
+  const colorModeEl = document.getElementById("tattooColorMode");
+  const colorStyle = colorModeEl ? colorModeEl.value : "auto";
   showToast(`Applying ${presetId} (${scope})...`);
   try {
     const r = await fetch("/api/tattoos/presets/apply", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({ preset_id: presetId, scope: scope, replace: replace, backup: true })
+      body: JSON.stringify({ preset_id: presetId, scope: scope, replace: replace, color_style: colorStyle, backup: true })
     });
     const d = await r.json();
     showToast(d.ok ? (d.message || "Tattoo pack applied") : ("Error: " + (d.error || "apply failed")));
@@ -1199,8 +1257,9 @@ function onArtPickChange() {
 async function injectSingleTattoo() {
   const tid = parseInt(val("inTatId"), 10);
   const zid = parseInt(val("inTatZone"), 10);
+  const styleVal = parseInt(val("inTatStyle") || "0", 10) || 0;
   if (!tid || Number.isNaN(tid)) { showToast("Enter a valid Tattoo ID (1..1163)"); return; }
-  const payload = { tattoo_id: tid, zone: zid, rotation: parseFloat(val("inTatRot") || "0") || 0 };
+  const payload = { tattoo_id: tid, zone: zid, style: styleVal, rotation: parseFloat(val("inTatRot") || "0") || 0 };
   if (val("inTatX") !== "") payload.x = parseFloat(val("inTatX"));
   if (val("inTatY") !== "") payload.y = parseFloat(val("inTatY"));
   if (val("inTatScale") !== "") payload.scale = parseFloat(val("inTatScale"));
@@ -1248,7 +1307,7 @@ async function loadTattooSlots() {
     body.innerHTML = slots.map(s => `
       <tr>
         <td>${s.slot}</td>
-        <td><strong>#${s.id}</strong> ${s.label || s.name || ""}</td>
+        <td><strong>#${s.id}</strong> ${s.label || s.name || ""} <span class="preset-style-tag" style="margin-left:4px;">${s.style_label || "Full Color"}</span></td>
         <td><code>${s.zone_name || s.zone}</code></td>
         <td>(${Number(s.x).toFixed(2)}, ${Number(s.y).toFixed(2)}) s=${Number(s.sx).toFixed(2)} r=${Math.round(Number(s.rot))}&deg;</td>
         <td><button class="btn danger sm" onclick="removeTattooSlot(${s.slot})">Remove</button></td>
@@ -1362,6 +1421,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "presets": presets,
                     "scopes": tp.TATTOO_PRESET_SCOPES,
+                    "color_styles": tp.list_tattoo_color_styles(),
                     "catalog": tp.list_art_catalog(),
                     "zones": zones_meta,
                 },
@@ -1449,10 +1509,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                 payload = self._read_json_body()
                 preset_id = str(payload.get("preset_id", "")).strip()
                 scope = str(payload.get("scope", "upper_body")).strip()
+                color_style = payload.get("color_style", None)
                 do_backup = bool(payload.get("backup", True))
                 backup_ok, backup_msg = (run_save_backup() if do_backup else (True, "skipped"))
 
-                preset = tp.get_tattoo_preset(preset_id, scope=scope)
+                preset = tp.get_tattoo_preset(preset_id, scope=scope, color_style=color_style)
                 resolved_scope = preset["scope"]
                 if resolved_scope == "full_body":
                     replace = True
@@ -1466,6 +1527,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     preset["id"],
                     scope=resolved_scope,
                     replace=replace,
+                    default_style=preset["color_style"],
                 )
                 write_text_atomic(bdir / "tattoo_pack_cmd.txt", pack_text)
 
@@ -1481,7 +1543,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             "replace": 1 if replace else 0,
                         },
                     )
-                    msg = f"Applied {preset['name']} ({preset['scope_label']}, {preset['slot_count']} slots) to live bridge (seq={seq})"
+                    msg = f"Applied {preset['name']} ({preset['scope_label']}, {preset['color_style_label']}, {preset['slot_count']} slots) to live bridge (seq={seq})"
                 else:
                     persist_path = bdir / "offline_tattoos.txt"
                     if replace:
@@ -1499,7 +1561,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             return
                         merged = existing + list(preset["tattoos"])
                     write_offline_tattoos_and_slots(bdir, merged, preset["id"], resolved_scope)
-                    msg = f"Saved {preset['name']} ({preset['scope_label']}, {len(merged)}/100 slots) to offline_tattoos.txt"
+                    msg = f"Saved {preset['name']} ({preset['scope_label']}, {preset['color_style_label']}, {len(merged)}/100 slots) to offline_tattoos.txt"
 
                 self._send_json(
                     HTTPStatus.OK,
@@ -1507,6 +1569,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "ok": True,
                         "preset_id": preset["id"],
                         "scope": resolved_scope,
+                        "color_style": preset["color_style"],
+                        "color_style_label": preset["color_style_label"],
                         "slots_applied": preset["slot_count"],
                         "replace": replace,
                         "bridge_alive": bridge_alive,
@@ -1544,6 +1608,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if not (1 <= tid <= tp.TATTOO_MAX_ID):
                     raise ValueError(f"tattoo_id must be 1..{tp.TATTOO_MAX_ID}")
                 zid = tp.resolve_tattoo_zone(payload.get("zone", 0))
+                style = tp.resolve_tattoo_color_style(payload.get("style", 0), default=0)
+                style_label = tp.TATTOO_COLOR_STYLES[style][1]
                 def_x, def_y, def_scale = tp.ZONE_DEFAULTS[zid]
                 x = float(payload.get("x", def_x))
                 y = float(payload.get("y", def_y))
@@ -1566,6 +1632,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                             "action": "tattoo_inject",
                             "zone": zid,
                             "tattoo_id": tid,
+                            "style": style,
                             "x": x,
                             "y": y,
                             "scale": scale,
@@ -1573,13 +1640,14 @@ class StudioHandler(BaseHTTPRequestHandler):
                             "slot": slot_idx,
                         },
                     )
-                    msg = f"Queued tattoo #{tid} in {tp.ZONE_NAMES[zid]} (seq={seq})"
+                    msg = f"Queued tattoo #{tid} ({style_label}) in {tp.ZONE_NAMES[zid]} (seq={seq})"
                 else:
                     persist_path = bdir / "offline_tattoos.txt"
                     preset, scope, existing = parse_offline_tattoos_file(persist_path)
                     entry = {
                         "zone": zid,
                         "id": tid,
+                        "style": style,
                         "x": x,
                         "y": y,
                         "sx": scale,
@@ -1596,7 +1664,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                         target_slot = len(existing)
                         existing.append(entry)
                     write_offline_tattoos_and_slots(bdir, existing, preset, scope)
-                    msg = f"Saved tattoo #{tid} in {tp.ZONE_NAMES[zid]} at offline slot {target_slot}"
+                    msg = f"Saved tattoo #{tid} ({style_label}) in {tp.ZONE_NAMES[zid]} at offline slot {target_slot}"
                 self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
