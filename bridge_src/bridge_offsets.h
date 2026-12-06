@@ -459,6 +459,7 @@ static const uint8_t SIG_GET_CONTENT_SEASON[SIG_GET_CONTENT_SEASON_LEN] = {
 
 #define OFF_PD_MYPLAYER_DATA            0xe0U    /* MYPLAYER_DATA* */
 #define OFF_PD_ARCHETYPE_BITS           0x368U   /* bits 7..11 = archetype (0..31) */
+#define PLAYERDATA_ACCESSORY_MIN_SIZE   0x380U
 #define OFF_MPD_ENDGAME_PROGRESS        0x54U    /* float */
 
 #define ADDR_PTR_MODE_CTX               0x146327f58ULL

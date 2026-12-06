@@ -22,6 +22,7 @@ STUDIO_DIR = Path(__file__).resolve().parent
 if str(STUDIO_DIR) not in sys.path:
     sys.path.insert(0, str(STUDIO_DIR))
 
+import accessories_catalog as ac
 import tattoo_presets as tp
 
 WORKSPACE = Path(__file__).resolve().parent.parent
@@ -240,6 +241,32 @@ def write_offline_tattoos_and_slots(
             "active_scope": scope,
             "rts_ready": False,
             "slots": enriched,
+        },
+    )
+
+
+def write_offline_accessories_and_state(
+    bridge_dir: Path,
+    values: dict[str, int],
+    preset: str,
+    auto_apply: bool,
+) -> None:
+    clean = ac.validate_accessory_values(values)
+    persist_path = bridge_dir / "offline_accessories.txt"
+    state_path = bridge_dir / "accessories_state.json"
+    write_text_atomic(
+        persist_path,
+        ac.format_accessories_file(clean, preset=preset, auto_apply=auto_apply),
+    )
+    write_json_atomic(
+        state_path,
+        {
+            "ok": True,
+            "live_valid": False,
+            "pd_count": 0,
+            "auto_apply": bool(auto_apply),
+            "active_preset": preset,
+            "values": clean,
         },
     )
 
@@ -548,6 +575,18 @@ HTML_PAGE = r"""<!doctype html>
       padding: 7px 0; border-bottom: 1px solid #1c2636; display: flex; justify-content: space-between; gap: 10px; font-size: 13px;
     }
     code { background: #090e15; padding: 2px 6px; border-radius: 4px; font-size: 12px; color: #7dd3fc; }
+    .acc-paired-row {
+      display: grid; grid-template-columns: 1.35fr 1fr 1fr 0.9fr; gap: 8px;
+      align-items: end; padding: 8px 10px; margin-bottom: 8px;
+      background: var(--panel2); border: 1px solid var(--border); border-radius: 8px;
+    }
+    .acc-misc-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px;
+      margin-top: 8px;
+    }
+    @media (max-width: 780px) {
+      .acc-paired-row { grid-template-columns: 1fr 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -569,8 +608,9 @@ HTML_PAGE = r"""<!doctype html>
   <button class="active" data-tab="tabDash">1. Dashboard & Quick Max</button>
   <button data-tab="tabCurrency">2. Currency, Attributes & Badges</button>
   <button data-tab="tabCutscenes">3. Cutscene Studio (Offline)</button>
-  <button data-tab="tabCosmetics">4. Cosmetics, Shoes & Tattoos</button>
-  <button data-tab="tabMods">5. Mod Manager & NLSC Setup</button>
+  <button data-tab="tabAccessories">4. Accessories & Gear</button>
+  <button data-tab="tabCosmetics">5. Cosmetics & Tattoos</button>
+  <button data-tab="tabMods">6. Mod Manager & NLSC Setup</button>
 </nav>
 
 <main>
@@ -741,7 +781,44 @@ HTML_PAGE = r"""<!doctype html>
     </div>
   </section>
 
-  <!-- TAB 4 -->
+  <!-- TAB 4: ACCESSORIES & GEAR -->
+  <section id="tabAccessories" class="tab-pane">
+    <div class="card">
+      <div class="row" style="justify-content:space-between; align-items:flex-start;">
+        <div>
+          <h2 style="margin-bottom:4px;">On-Court Accessories, Socks &amp; Shoes Editor (Live <code>PLAYERDATA</code>)</h2>
+          <p class="hint" style="margin-bottom:0;">Reads &amp; writes all 79 accessory, frequency, Home/Away color, sock, and shoe bitfields directly in your active MyPLAYER <code>PLAYERDATA</code> &amp; persists to <code>offline_accessories.txt</code>. Backed by <strong>ValidateClothes Bypass</strong> so 2K servers will never reset them.</p>
+        </div>
+        <label class="toggle" style="font-size:12px; color:var(--muted);">
+          <input id="chkAccAutoApply" type="checkbox" checked />
+          Auto-Reapply Saved Accessories on MyCAREER Load
+        </label>
+      </div>
+      <div id="accStatusBanner" class="banner" style="margin-top:10px;">
+        Accessories status: waiting for game...
+      </div>
+      <div class="row">
+        <button class="btn primary" onclick="applyAccessories()">Apply Accessories to MyPLAYER</button>
+        <button class="btn secondary" onclick="refreshAccessoriesLive()">Reload Live from Game</button>
+        <button class="btn" onclick="mirrorLeftToRight()">Mirror Left &rarr; Right</button>
+        <button class="btn good" onclick="setEquippedAlways()">Set Equipped Freq = Always</button>
+        <button class="btn danger" onclick="clearAllAccessories()">Clear Body Accessories</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Quick Pro Look Presets (1-Click Apply)</h2>
+      <div id="accPresetsGrid" class="preset-grid">
+        <div class="stat-box">Loading accessory presets...</div>
+      </div>
+    </div>
+
+    <div id="accGroupsContainer">
+      <div class="card"><p class="hint">Loading 79 accessory fields...</p></div>
+    </div>
+  </section>
+
+  <!-- TAB 5 -->
   <section id="tabCosmetics" class="tab-pane">
     <div class="card">
       <div class="row" style="justify-content:space-between; align-items:flex-start;">
@@ -878,14 +955,14 @@ HTML_PAGE = r"""<!doctype html>
     <div class="card">
       <h2>Full Accessories, Shoes &amp; Tattoos Integration (Option 2)</h2>
       <ul class="checklist">
-        <li><span>1. <strong>Player Editor+ (Looyh Plugin Script Pack)</strong></span><span>Open in-game with <code>F8</code> → edit headbands, arm/leg sleeves, compression gear, and custom shoes freely</span></li>
-        <li><span>2. <strong>NBA 2K22 Tools (External, same wineserver)</strong></span><span>Use Player Appearance / Accessories / Tattoos / Shoes tabs to assign full 3D models &amp; IDs</span></li>
+        <li><span>1. <strong>Web Studio Tab 4 (Accessories &amp; Gear)</strong></span><span>Edit headbands, arm/leg sleeves, compression tights, socks &amp; shoes live or offline with 1-click presets</span></li>
+        <li><span>2. <strong>Player Editor+ (<code>F8</code> Hook) &amp; NBA 2K22 Tools</strong></span><span>Unlocks headband &amp; shoe brands in the native editor; optional external Win32 tool for full roster edits</span></li>
         <li><span>3. <strong>Folder <code>NBA 2K22/mods/</code> (Looyh Hook)</strong></span><span>Place custom shoes, HD tattoos, and cyberface/jersey IFF packs without altering base <code>0A..3N</code> archives</span></li>
       </ul>
     </div>
   </section>
 
-  <!-- TAB 5 -->
+  <!-- TAB 6 -->
   <section id="tabMods" class="tab-pane">
     <div class="grid">
       <div class="card">
@@ -919,6 +996,9 @@ let tattooPresets = [];
 let tattooScopes = {};
 let tattooZonesMeta = [];
 let tattooStyleFilter = "";
+let accSchema = null;
+let accDirty = false;
+let accLoadedLiveOnce = false;
 let editingInputs = new Set();
 
 function val(id) { return document.getElementById(id).value; }
@@ -1094,6 +1174,24 @@ async function pollState() {
     } else {
       if (elStatOvr) elStatOvr.textContent = "-";
       if (elOvrInfo) elOvrInfo.textContent = "Live OVR status: load a MyCAREER save to inspect or upgrade to 99 OVR.";
+    }
+
+    const acc = st.accessories || {};
+    const accBanner = document.getElementById("accStatusBanner");
+    if (accBanner) {
+      if (alive && st.accessories === undefined) {
+        accBanner.textContent = "Restart NBA 2K22 to activate live PLAYERDATA Accessories editing in dinput8.dll. Changes saved now still write to offline_accessories.txt for automatic load on launch.";
+      } else if (alive && acc.live_valid) {
+        accBanner.textContent = `Live Accessories Ready \u2022 Synced ${acc.pd_count || 1} PlayerData | Saved fields: ${acc.saved_count || 0} (${acc.active_preset || "custom"}) | Auto-reapply: ${acc.auto_apply ? "On" : "Off"}.`;
+        if (!accLoadedLiveOnce && !accDirty) {
+          accLoadedLiveOnce = true;
+          loadAccessoriesState(true);
+        }
+      } else if (alive) {
+        accBanner.textContent = "Load a MyCAREER save & enter Locker, Practice, or Neighborhood so MyPLAYER PLAYERDATA is active in memory (saved presets auto-apply on load).";
+      } else {
+        accBanner.textContent = "Offline Mode Ready \u2014 applying or loading a preset saves to offline_accessories.txt and auto-applies on your next MyCAREER load.";
+      }
     }
 
     const store = st.store || {};
@@ -1389,12 +1487,285 @@ async function loadTattooSlots() {
 }
 
 loadScenes();
+loadAccessoriesSchema();
 loadTattooPresets();
 loadTattooSlots();
 pollState();
 refreshLog();
 setInterval(pollState, 1200);
 setInterval(refreshLog, 3000);
+
+function getAccFieldMap() {
+  const m = {};
+  if (accSchema && Array.isArray(accSchema.fields)) {
+    accSchema.fields.forEach(f => { m[f.key] = f; });
+  }
+  return m;
+}
+
+function renderAccessoryControlHtml(f) {
+  if (!f) return "<div></div>";
+  if (Array.isArray(f.options) && f.options.length > 0) {
+    const opts = f.options.map(o => `<option value="${o.value}">${o.value} - ${o.label}</option>`).join("");
+    return `<label class="field">${f.label}<select id="acc_${f.key}" onchange="onAccessoryFieldChange('${f.key}')">${opts}</select></label>`;
+  }
+  return `<label class="field">${f.label}<input id="acc_${f.key}" type="number" min="${f.min_val}" max="${f.max_val}" value="0" onchange="onAccessoryFieldChange('${f.key}')" /></label>`;
+}
+
+function renderAccessoriesUi() {
+  if (!accSchema) return;
+  const presets = accSchema.presets || [];
+  const pGrid = document.getElementById("accPresetsGrid");
+  if (pGrid) {
+    pGrid.innerHTML = presets.map(p => {
+      const hl = (p.highlights || []).slice(0, 4).map(h => `<li>${h}</li>`).join("");
+      return `
+        <div class="preset-card" style="border-top: 3px solid ${p.accent || '#38bdf8'};">
+          <div class="preset-title-row">
+            <h3>${p.name}</h3>
+            <span class="preset-style-tag">preset</span>
+          </div>
+          <div class="scene-meta">${p.subtitle}</div>
+          <ul class="preset-highlights">${hl}</ul>
+          <div class="scope-row">
+            <button class="btn primary sm" onclick="applyAccessoryPreset('${p.id}')">Apply Preset</button>
+            <button class="btn sm" onclick="loadAccessoryPresetIntoForm('${p.id}')">Load into Form</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  const fmap = getAccFieldMap();
+  const container = document.getElementById("accGroupsContainer");
+  if (!container) return;
+  container.innerHTML = (accSchema.groups || []).map(grp => {
+    const gFields = (accSchema.fields || []).filter(f => f.group === grp.id);
+    const consumed = new Set();
+    const pairedHtml = [];
+    const miscFields = [];
+
+    gFields.forEach(f => {
+      if (f.key === "HEADBAND") {
+        consumed.add("HEADBAND");
+        consumed.add("HEADBAND_LOGO_POSITION");
+        consumed.add("HEADBAND_FREQUENCY");
+        pairedHtml.push(
+          `<div class="acc-paired-row">` +
+          renderAccessoryControlHtml(f) +
+          renderAccessoryControlHtml(fmap["HEADBAND_LOGO_POSITION"]) +
+          `<div></div>` +
+          renderAccessoryControlHtml(fmap["HEADBAND_FREQUENCY"]) +
+          `</div>`
+        );
+      } else if (f.freq_key || f.color_home_key || f.color_away_key) {
+        consumed.add(f.key);
+        if (f.color_home_key) consumed.add(f.color_home_key);
+        if (f.color_away_key) consumed.add(f.color_away_key);
+        if (f.freq_key) consumed.add(f.freq_key);
+        pairedHtml.push(
+          `<div class="acc-paired-row">` +
+          renderAccessoryControlHtml(f) +
+          renderAccessoryControlHtml(f.color_home_key ? fmap[f.color_home_key] : null) +
+          renderAccessoryControlHtml(f.color_away_key ? fmap[f.color_away_key] : null) +
+          renderAccessoryControlHtml(f.freq_key ? fmap[f.freq_key] : null) +
+          `</div>`
+        );
+      }
+    });
+
+    gFields.forEach(f => {
+      if (!consumed.has(f.key)) miscFields.push(f);
+    });
+    const miscHtml = miscFields.length
+      ? `<div class="acc-misc-grid">${miscFields.map(renderAccessoryControlHtml).join("")}</div>`
+      : "";
+
+    return `
+      <div class="card">
+        <h2>${grp.title}</h2>
+        ${pairedHtml.join("")}
+        ${miscHtml}
+      </div>
+    `;
+  }).join("");
+}
+
+function onAccessoryFieldChange(key) {
+  accDirty = true;
+  const f = getAccFieldMap()[key];
+  if (f && f.freq_key) {
+    const srcEl = document.getElementById("acc_" + key);
+    const freqEl = document.getElementById("acc_" + f.freq_key);
+    if (srcEl && freqEl && Number(srcEl.value) > 0 && Number(freqEl.value) === 4) {
+      freqEl.value = "0";
+    }
+  }
+}
+
+async function loadAccessoriesSchema() {
+  try {
+    const r = await fetch("/api/accessories/schema");
+    accSchema = await r.json();
+    renderAccessoriesUi();
+    await loadAccessoriesState(true);
+  } catch (e) {
+    const container = document.getElementById("accGroupsContainer");
+    if (container) container.innerHTML = '<div class="card">Failed to load accessories schema.</div>';
+  }
+}
+
+async function loadAccessoriesState(silent = false) {
+  try {
+    const r = await fetch("/api/accessories/state");
+    const d = await r.json();
+    if (!d.ok) return;
+    const chk = document.getElementById("chkAccAutoApply");
+    if (chk && d.auto_apply !== undefined) chk.checked = !!d.auto_apply;
+    const vals = d.values || {};
+    if (accSchema && Array.isArray(accSchema.fields)) {
+      accSchema.fields.forEach(f => {
+        const el = document.getElementById("acc_" + f.key);
+        if (!el) return;
+        if (Object.prototype.hasOwnProperty.call(vals, f.key)) {
+          el.value = String(vals[f.key]);
+        } else if (!accDirty) {
+          el.value = "0";
+        }
+      });
+    }
+    accDirty = false;
+    if (!silent) {
+      showToast(d.live_valid ? `Reloaded live accessories (${d.pd_count || 1} PlayerData)` : "Loaded saved offline accessories");
+    }
+  } catch (e) {}
+}
+
+function collectAccessoryValuesFromForm() {
+  const out = {};
+  if (!accSchema || !Array.isArray(accSchema.fields)) return out;
+  accSchema.fields.forEach(f => {
+    const el = document.getElementById("acc_" + f.key);
+    if (!el) return;
+    let n = parseInt(el.value, 10);
+    if (Number.isNaN(n)) n = 0;
+    if (n < f.min_val) n = f.min_val;
+    if (n > f.max_val) n = f.max_val;
+    out[f.key] = n;
+  });
+  return out;
+}
+
+async function applyAccessories(presetName = "") {
+  const values = collectAccessoryValuesFromForm();
+  const autoApply = !!(document.getElementById("chkAccAutoApply") || {}).checked;
+  showToast("Applying accessories to MyPLAYER...");
+  try {
+    const r = await fetch("/api/accessories/apply", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ values: values, preset: presetName || "custom", auto_apply: autoApply, backup: true })
+    });
+    const d = await r.json();
+    accDirty = false;
+    showToast(d.ok ? (d.message || "Accessories applied") : ("Error: " + (d.error || "apply failed")));
+    setTimeout(() => { pollState(); loadAccessoriesState(true); }, 500);
+  } catch (e) {
+    showToast("Apply failed: " + e);
+  }
+}
+
+function loadAccessoryPresetIntoForm(presetId) {
+  const p = ((accSchema && accSchema.presets) || []).find(x => x.id === presetId);
+  if (!p) return;
+  Object.entries(p.values || {}).forEach(([k, v]) => {
+    const el = document.getElementById("acc_" + k);
+    if (el) el.value = String(v);
+  });
+  accDirty = true;
+  showToast(`Loaded '${p.name}' into form — adjust or click Apply Accessories`);
+}
+
+async function applyAccessoryPreset(presetId) {
+  loadAccessoryPresetIntoForm(presetId);
+  const autoApply = !!(document.getElementById("chkAccAutoApply") || {}).checked;
+  showToast(`Applying preset '${presetId}'...`);
+  try {
+    const r = await fetch("/api/accessories/apply", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ preset_id: presetId, auto_apply: autoApply, backup: true })
+    });
+    const d = await r.json();
+    accDirty = false;
+    showToast(d.ok ? (d.message || "Preset applied") : ("Error: " + (d.error || "apply failed")));
+    setTimeout(() => { pollState(); loadAccessoriesState(true); }, 500);
+  } catch (e) {
+    showToast("Apply preset failed: " + e);
+  }
+}
+
+function mirrorLeftToRight() {
+  const bases = ["ARM", "ELBOW", "WRIST", "FINGERS", "LEG", "KNEE", "ANKLE"];
+  const suffixes = ["", "_HOME_COLOR", "_AWAY_COLOR", "_FREQUENCY"];
+  let copied = 0;
+  bases.forEach(b => {
+    suffixes.forEach(suf => {
+      const lEl = document.getElementById("acc_LEFT_" + b + suf);
+      const rEl = document.getElementById("acc_RIGHT_" + b + suf);
+      if (lEl && rEl) {
+        rEl.value = lEl.value;
+        copied++;
+      }
+    });
+  });
+  accDirty = true;
+  showToast(`Mirrored Left gear & colors to Right (${copied} fields) \u2014 click Apply Accessories`);
+}
+
+function setEquippedAlways() {
+  if (!accSchema || !Array.isArray(accSchema.fields)) return;
+  let updated = 0;
+  accSchema.fields.forEach(f => {
+    if (!f.freq_key) return;
+    const itemEl = document.getElementById("acc_" + f.key);
+    const freqEl = document.getElementById("acc_" + f.freq_key);
+    if (itemEl && freqEl && Number(itemEl.value) > 0) {
+      freqEl.value = "0";
+      updated++;
+    }
+  });
+  accDirty = true;
+  showToast(`Set ${updated} equipped item frequency to Always \u2014 click Apply Accessories`);
+}
+
+async function refreshAccessoriesLive() {
+  accDirty = false;
+  try {
+    const r = await fetch("/api/accessories/refresh", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
+    const d = await r.json();
+    showToast(d.message || "Refreshing accessories...");
+    setTimeout(() => { pollState(); loadAccessoriesState(false); }, 500);
+  } catch (e) {
+    showToast("Refresh failed: " + e);
+  }
+}
+
+async function clearAllAccessories() {
+  try {
+    const r = await fetch("/api/accessories/reset", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ backup: true })
+    });
+    const d = await r.json();
+    accDirty = false;
+    showToast(d.ok ? (d.message || "Cleared body accessories") : ("Error: " + (d.error || "reset failed")));
+    setTimeout(() => { pollState(); loadAccessoriesState(true); }, 500);
+  } catch (e) {
+    showToast("Clear failed: " + e);
+  }
+}
 </script>
 </body>
 </html>
@@ -1457,6 +1828,50 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/log":
             self._send_text(HTTPStatus.OK, "text/plain", read_log_tail(80))
+            return
+        if path == "/api/accessories/schema":
+            self._send_json(HTTPStatus.OK, ac.get_schema_payload())
+            return
+        if path == "/api/accessories/state":
+            acc_state_path = bdir / "accessories_state.json"
+            acc_persist_path = bdir / "offline_accessories.txt"
+            st = collect_state()
+            bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+            data = read_json_safe(acc_state_path)
+            use_json = isinstance(data, dict) and isinstance(data.get("values"), dict)
+            if use_json and not bridge_alive and acc_persist_path.exists():
+                try:
+                    if acc_persist_path.stat().st_mtime > acc_state_path.stat().st_mtime:
+                        use_json = False
+                except OSError:
+                    pass
+            if use_json:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "bridge_alive": bridge_alive,
+                        "live_valid": bool(data.get("live_valid", False)) and bridge_alive,
+                        "pd_count": int(data.get("pd_count", 0)) if bridge_alive else 0,
+                        "auto_apply": bool(data.get("auto_apply", True)),
+                        "active_preset": str(data.get("active_preset", "")),
+                        "values": data.get("values", {}),
+                    },
+                )
+            else:
+                preset, auto_apply, vals = ac.parse_accessories_file(acc_persist_path)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "bridge_alive": bridge_alive,
+                        "live_valid": False,
+                        "pd_count": 0,
+                        "auto_apply": auto_apply,
+                        "active_preset": preset,
+                        "values": vals,
+                    },
+                )
             return
         if path == "/api/tattoos/presets":
             style = (query.get("style", [""])[0] or "").strip()
@@ -1572,6 +1987,104 @@ class StudioHandler(BaseHTTPRequestHandler):
                     + ("" if st.get("bridge_alive") else " & saved to bridge_config.json")
                 )
                 self._send_json(HTTPStatus.OK, {"ok": True, "seq": seq, "message": msg})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/accessories/apply":
+            try:
+                payload = self._read_json_body()
+                if "values" in payload and isinstance(payload["values"], dict):
+                    values = ac.validate_accessory_values(payload["values"])
+                    preset_id = str(payload.get("preset", payload.get("preset_id", ""))).strip()
+                elif "preset_id" in payload:
+                    preset_id = str(payload.get("preset_id", "")).strip()
+                    values = ac.get_preset_values(preset_id)
+                else:
+                    raise ValueError("Missing accessory values or preset_id")
+                auto_apply = bool(payload.get("auto_apply", True))
+                do_backup = bool(payload.get("backup", True))
+                backup_ok, backup_msg = (
+                    run_save_backup() if (do_backup and bdir == BRIDGE_DIR) else (True, "skipped")
+                )
+
+                cmd_text = ac.format_accessories_file(
+                    values, preset=preset_id, auto_apply=auto_apply
+                )
+                write_text_atomic(bdir / "accessories_cmd.txt", cmd_text)
+
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "accessories_apply"})
+                    msg = f"Queued {len(values)} accessory field(s) to live bridge (seq={seq})"
+                else:
+                    write_offline_accessories_and_state(bdir, values, preset_id, auto_apply)
+                    msg = f"Saved {len(values)} accessory field(s) to offline_accessories.txt"
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "preset": preset_id,
+                        "fields_applied": len(values),
+                        "auto_apply": auto_apply,
+                        "bridge_alive": bridge_alive,
+                        "backup_ok": backup_ok,
+                        "backup_message": backup_msg,
+                        "message": msg,
+                    },
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/accessories/reset":
+            try:
+                payload = self._read_json_body()
+                do_backup = bool(payload.get("backup", True))
+                backup_ok, backup_msg = (
+                    run_save_backup() if (do_backup and bdir == BRIDGE_DIR) else (True, "skipped")
+                )
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "accessories_clear"})
+                    msg = f"Queued accessories_clear (seq={seq})"
+                else:
+                    persist_path = bdir / "offline_accessories.txt"
+                    _, auto_apply, existing = ac.parse_accessories_file(persist_path)
+                    merged = dict(existing)
+                    for k in ac.CLEARABLE_ACCESSORY_KEYS:
+                        merged[k] = 0
+                    write_offline_accessories_and_state(bdir, merged, "clean_minimal", auto_apply)
+                    msg = "Cleared body accessory fields in offline_accessories.txt"
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "bridge_alive": bridge_alive,
+                        "backup_ok": backup_ok,
+                        "backup_message": backup_msg,
+                        "message": msg,
+                    },
+                )
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/accessories/refresh":
+            try:
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "accessories_refresh"})
+                    msg = f"Queued live accessories reload (seq={seq})"
+                else:
+                    msg = "Game is not running; displaying offline_accessories.txt"
+                self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
             return

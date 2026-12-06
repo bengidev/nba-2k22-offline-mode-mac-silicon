@@ -28,6 +28,10 @@ static char g_tattoo_persist_path[MAX_PATH * 2] = {0};
 static char g_tattoo_pack_cmd_path[MAX_PATH * 2] = {0};
 static char g_tattoo_slots_path[MAX_PATH * 2] = {0};
 static char g_tattoo_slots_tmp_path[MAX_PATH * 2] = {0};
+static char g_acc_persist_path[MAX_PATH * 2] = {0};
+static char g_acc_cmd_path[MAX_PATH * 2] = {0};
+static char g_acc_state_path[MAX_PATH * 2] = {0};
+static char g_acc_state_tmp_path[MAX_PATH * 2] = {0};
 
 static int g_hook_gamemode_ok = 0;
 static int g_sig_validate_clothes_ok = 0;
@@ -45,6 +49,7 @@ static int g_hook_ws_load_ok = 0;
 static int g_hook_season_clamp_ok = 0;
 static int g_prog_sigs_ok = 0;
 static int g_badge_sigs_ok = 0;
+static int g_acc_sigs_ok = 0;
 static int g_looyh_dinput8_chained = 0;
 static int g_looyh_d3d11_present = 0;
 static int g_nba2k_hook_loaded = 0;
@@ -329,7 +334,7 @@ static int Hook_GameMode_GetMode(void) {
     uint64_t mgr = *(const volatile uint64_t*)ADDR_PTR_GAMEMODE_MGR;
     int mode = mgr ? *(const volatile int*)(uintptr_t)(mgr + OFF_GAMEMODE_CURRENT) : 0;
 
-    if ((g_prog_sigs_ok || g_badge_sigs_ok) &&
+    if ((g_prog_sigs_ok || g_badge_sigs_ok || g_acc_sigs_ok) &&
         (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
         ServiceMainThreadProgressionTasks(mode);
     }
@@ -3323,17 +3328,611 @@ static void ApplyMaxAttributes99MainThread(int req_mode) {
     BridgeLog("OK: %s", g_attr_max_result_msg);
 }
 
+/* MyPLAYER On-Court Accessories, Socks & Shoes bitfield bridge */
+typedef struct AccFieldDesc {
+    const char *name;
+    uint16_t offset;
+    uint8_t  startbit;
+    uint8_t  size;
+    uint16_t max_val;
+    uint8_t  clearable;
+} AccFieldDesc;
+
+#define ACC_FIELD_COUNT 79
+static const AccFieldDesc kAccFields[ACC_FIELD_COUNT] = {
+    {"HEADBAND", 0x2F3U, 4U, 3U, 4U, 1U},
+    {"HEADBAND_LOGO_POSITION", 0x344U, 0U, 3U, 6U, 0U},
+    {"HEADBAND_FREQUENCY", 0x34CU, 0U, 3U, 4U, 0U},
+    {"UNDERSHIRT", 0x31BU, 2U, 2U, 2U, 1U},
+    {"UNDERSHIRT_COLOR_HOME", 0x1A0U, 4U, 3U, 6U, 0U},
+    {"UNDERSHIRT_COLOR_AWAY", 0x31DU, 3U, 3U, 6U, 0U},
+    {"SHIRTS_ITEM_FREQUENCY", 0x34CU, 3U, 3U, 4U, 0U},
+    {"PREGAME_OUTFIT", 0x369U, 3U, 2U, 3U, 0U},
+    {"LEFT_ARM", 0x155U, 2U, 5U, 22U, 1U},
+    {"LEFT_ARM_HOME_COLOR", 0x155U, 7U, 3U, 6U, 0U},
+    {"LEFT_ARM_AWAY_COLOR", 0x156U, 2U, 3U, 6U, 0U},
+    {"LEFT_ARM_FREQUENCY", 0x34EU, 5U, 3U, 4U, 0U},
+    {"LEFT_ELBOW", 0x158U, 0U, 3U, 6U, 1U},
+    {"LEFT_ELBOW_HOME_COLOR", 0x158U, 4U, 3U, 6U, 0U},
+    {"LEFT_ELBOW_AWAY_COLOR", 0x158U, 7U, 3U, 6U, 0U},
+    {"LEFT_ELBOW_FREQUENCY", 0x34DU, 7U, 3U, 4U, 0U},
+    {"LEFT_WRIST", 0x15AU, 4U, 4U, 10U, 1U},
+    {"LEFT_WRIST_HOME_COLOR", 0x15BU, 0U, 4U, 15U, 0U},
+    {"LEFT_WRIST_AWAY_COLOR", 0x15BU, 4U, 4U, 15U, 0U},
+    {"LEFT_WRIST_FREQUENCY", 0x34DU, 1U, 3U, 4U, 0U},
+    {"LEFT_FINGERS", 0x355U, 1U, 4U, 9U, 1U},
+    {"LEFT_FINGERS_HOME_COLOR", 0x160U, 0U, 3U, 6U, 0U},
+    {"LEFT_FINGERS_AWAY_COLOR", 0x160U, 3U, 3U, 6U, 0U},
+    {"LEFT_FINGERS_FREQUENCY", 0x352U, 4U, 3U, 4U, 0U},
+    {"RIGHT_ARM", 0x156U, 5U, 5U, 22U, 1U},
+    {"RIGHT_ARM_HOME_COLOR", 0x157U, 2U, 3U, 6U, 0U},
+    {"RIGHT_ARM_AWAY_COLOR", 0x157U, 5U, 3U, 6U, 0U},
+    {"RIGHT_ARM_FREQUENCY", 0x34FU, 1U, 3U, 4U, 0U},
+    {"RIGHT_ELBOW", 0x159U, 2U, 3U, 6U, 1U},
+    {"RIGHT_ELBOW_HOME_COLOR", 0x159U, 6U, 3U, 6U, 0U},
+    {"RIGHT_ELBOW_AWAY_COLOR", 0x15AU, 1U, 3U, 6U, 0U},
+    {"RIGHT_ELBOW_FREQUENCY", 0x34EU, 2U, 3U, 4U, 0U},
+    {"RIGHT_WRIST", 0x235U, 7U, 4U, 10U, 1U},
+    {"RIGHT_WRIST_HOME_COLOR", 0x15CU, 0U, 4U, 15U, 0U},
+    {"RIGHT_WRIST_AWAY_COLOR", 0x15CU, 4U, 4U, 15U, 0U},
+    {"RIGHT_WRIST_FREQUENCY", 0x34DU, 4U, 3U, 4U, 0U},
+    {"RIGHT_FINGERS", 0x355U, 5U, 4U, 9U, 1U},
+    {"RIGHT_FINGERS_HOME_COLOR", 0x160U, 6U, 3U, 6U, 0U},
+    {"RIGHT_FINGERS_AWAY_COLOR", 0x161U, 1U, 3U, 6U, 0U},
+    {"RIGHT_FINGERS_FREQUENCY", 0x352U, 7U, 3U, 4U, 0U},
+    {"SHORTS", 0x167U, 6U, 2U, 2U, 1U},
+    {"SHORTS_HOME_COLOR", 0x154U, 4U, 3U, 6U, 0U},
+    {"SHORTS_AWAY_COLOR", 0x154U, 7U, 3U, 6U, 0U},
+    {"SHORTS_FREQUENCY", 0x34CU, 6U, 3U, 4U, 0U},
+    {"SHORTS_PREFERRED_LENGTH", 0x1BBU, 7U, 1U, 1U, 0U},
+    {"SHORTS_LENGTH", 0x369U, 6U, 4U, 10U, 0U},
+    {"LEFT_LEG", 0x161U, 4U, 4U, 9U, 1U},
+    {"LEFT_LEG_HOME_COLOR", 0x162U, 0U, 3U, 6U, 0U},
+    {"LEFT_LEG_AWAY_COLOR", 0x162U, 3U, 3U, 6U, 0U},
+    {"LEFT_LEG_FREQUENCY", 0x34FU, 4U, 3U, 4U, 0U},
+    {"RIGHT_LEG", 0x162U, 6U, 4U, 9U, 1U},
+    {"RIGHT_LEG_HOME_COLOR", 0x163U, 2U, 3U, 6U, 0U},
+    {"RIGHT_LEG_AWAY_COLOR", 0x163U, 5U, 3U, 6U, 0U},
+    {"RIGHT_LEG_FREQUENCY", 0x351U, 0U, 3U, 4U, 0U},
+    {"LEG_FREQUENCY_PAIRED", 0x34FU, 7U, 1U, 1U, 0U},
+    {"LEFT_KNEE", 0x31CU, 7U, 4U, 9U, 1U},
+    {"LEFT_KNEE_HOME_COLOR", 0x164U, 0U, 3U, 6U, 0U},
+    {"LEFT_KNEE_AWAY_COLOR", 0x164U, 3U, 3U, 6U, 0U},
+    {"LEFT_KNEE_FREQUENCY", 0x132U, 7U, 3U, 4U, 0U},
+    {"RIGHT_KNEE", 0x1A0U, 0U, 4U, 9U, 1U},
+    {"RIGHT_KNEE_HOME_COLOR", 0x164U, 6U, 3U, 6U, 0U},
+    {"RIGHT_KNEE_AWAY_COLOR", 0x165U, 1U, 3U, 6U, 0U},
+    {"RIGHT_KNEE_FREQUENCY", 0x351U, 3U, 3U, 4U, 0U},
+    {"KNEE_FREQUENCY_PAIRED", 0x1B7U, 7U, 1U, 1U, 0U},
+    {"LEFT_ANKLE", 0x165U, 4U, 2U, 3U, 1U},
+    {"LEFT_ANKLE_HOME_COLOR", 0x165U, 7U, 3U, 6U, 0U},
+    {"LEFT_ANKLE_AWAY_COLOR", 0x166U, 2U, 3U, 6U, 0U},
+    {"LEFT_ANKLE_FREQUENCY", 0x351U, 6U, 3U, 4U, 0U},
+    {"RIGHT_ANKLE", 0x166U, 5U, 2U, 3U, 1U},
+    {"RIGHT_ANKLE_HOME_COLOR", 0x167U, 0U, 3U, 6U, 0U},
+    {"RIGHT_ANKLE_AWAY_COLOR", 0x167U, 3U, 3U, 6U, 0U},
+    {"RIGHT_ANKLE_FREQUENCY", 0x352U, 1U, 3U, 4U, 0U},
+    {"SOCK_LENGTH_HOME", 0x131U, 3U, 3U, 7U, 0U},
+    {"SOCK_LENGTH_AWAY", 0x131U, 6U, 3U, 7U, 0U},
+    {"SOCK_COLOR_HOME", 0x132U, 1U, 3U, 4U, 0U},
+    {"SOCK_COLOR_AWAY", 0x132U, 4U, 3U, 4U, 0U},
+    {"SHOE_LOCKED_VENDOR", 0x147U, 2U, 5U, 19U, 0U},
+    {"SHOE_HOME", 0x144U, 0U, 13U, 8191U, 0U},
+    {"SHOE_AWAY", 0x145U, 5U, 13U, 8191U, 0U},
+};
+
+static CRITICAL_SECTION g_acc_cs;
+static int g_acc_cs_init = 0;
+
+static uint8_t  g_saved_acc_has[ACC_FIELD_COUNT] = {0};
+static uint32_t g_saved_acc_vals[ACC_FIELD_COUNT] = {0};
+static int      g_saved_acc_count = 0;
+static int      g_saved_acc_auto_apply = 1;
+static char     g_saved_acc_preset[64] = "";
+static volatile LONG g_saved_acc_applied_once = 0;
+
+static volatile LONG g_live_acc_valid = 0;
+static volatile LONG g_live_acc_pd_count = 0;
+static uint32_t      g_live_acc_vals[ACC_FIELD_COUNT] = {0};
+static volatile LONG g_acc_state_dirty = 0;
+
+static volatile LONG g_acc_req_mode = 0; /* 0=idle, 1=apply_saved, 2=refresh, 3=clear */
+static volatile LONG g_acc_done_seq = 0;
+static volatile LONG g_acc_last_ok = 0;
+static char g_acc_result_msg[192] = {0};
+
+static int VerifyAccessoriesSignatures(void) {
+    if (!VerifySignature("IsMainThread", ADDR_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD_LEN)) return 0;
+    BridgeLog("OK: Verified MyPLAYER accessories bitfield support (%d fields)", ACC_FIELD_COUNT);
+    return 1;
+}
+
+static int FindAccFieldIndex(const char *key) {
+    if (!key || !key[0]) return -1;
+    for (int i = 0; i < ACC_FIELD_COUNT; i++) {
+        if (strcmp(kAccFields[i].name, key) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int ReadBitfieldLE(uintptr_t base, uint32_t off, uint8_t sb, uint8_t sz, uint32_t *out) {
+    if (!base || sz == 0 || sz > 24 || sb > 7) return 0;
+    size_t nbytes = (size_t)(((unsigned)sb + (unsigned)sz + 7U) / 8U);
+    if (nbytes == 0 || nbytes > 4) return 0;
+    uint32_t raw = 0;
+    for (size_t i = 0; i < nbytes; i++) {
+        uint8_t b = 0;
+        if (!SafeReadU8(base + off + i, &b)) return 0;
+        raw |= ((uint32_t)b) << (i * 8U);
+    }
+    uint32_t mask = (1U << sz) - 1U;
+    *out = (raw >> sb) & mask;
+    return 1;
+}
+
+static int WriteBitfieldLE(uintptr_t base, uint32_t off, uint8_t sb, uint8_t sz, uint32_t val) {
+    if (!base || sz == 0 || sz > 24 || sb > 7) return 0;
+    size_t nbytes = (size_t)(((unsigned)sb + (unsigned)sz + 7U) / 8U);
+    if (nbytes == 0 || nbytes > 4) return 0;
+    uint32_t raw = 0;
+    for (size_t i = 0; i < nbytes; i++) {
+        uint8_t b = 0;
+        if (!SafeReadU8(base + off + i, &b)) return 0;
+        raw |= ((uint32_t)b) << (i * 8U);
+    }
+    uint32_t mask = (1U << sz) - 1U;
+    uint32_t next_raw = (raw & ~(mask << sb)) | ((val & mask) << sb);
+    for (size_t i = 0; i < nbytes; i++) {
+        uint8_t b = (uint8_t)((next_raw >> (i * 8U)) & 0xFFU);
+        if (!SafeWriteU8(base + off + i, b)) return 0;
+    }
+    return 1;
+}
+
+static int CollectMyPlayerPDsMainThread(uintptr_t cd, size_t min_size, int require_writable, uintptr_t out_pds[3]) {
+    uintptr_t candidates[3] = {0, 0, 0};
+    uint64_t p1 = 0;
+    if (SafeReadU64(ADDR_PTR_ACTIVE_MYPLAYER_PD, &p1) && p1 != 0) {
+        candidates[0] = (uintptr_t)p1;
+    }
+    if (candidates[0] == 0 && g_prog_sigs_ok) {
+        uintptr_t p2 = (uintptr_t)((FnGetModeMyPlayerPD)ADDR_GET_MODE_MYPLAYER_PD)();
+        if (p2 != 0) {
+            candidates[1] = p2;
+        }
+    }
+    uint16_t ridx = 0xFFFFU;
+    if (SafeReadU16(cd + OFF_CD_MYPLAYER_ROSTER_IDX, &ridx) && ridx != 0xFFFFU) {
+        uint64_t roster = 0;
+        if (SafeReadU64(ADDR_PTR_ROSTER_TABLE, &roster) && roster != 0 &&
+            IsReadablePtr((uintptr_t)roster, 0x20)) {
+            int32_t rcount = 0;
+            uint64_t rbase = 0;
+            if (SafeReadI32((uintptr_t)roster + 0x10U, &rcount) &&
+                SafeReadU64((uintptr_t)roster + 0x18U, &rbase) &&
+                rbase != 0 && (int32_t)ridx < rcount) {
+                uint64_t p3 = 0;
+                if (SafeReadU64((uintptr_t)rbase + (size_t)ridx * ROSTER_ENTRY_STRIDE + OFF_ROSTER_ENTRY_PD, &p3) && p3 != 0) {
+                    candidates[2] = (uintptr_t)p3;
+                }
+            }
+        }
+    }
+
+    uint32_t cd_arch = 0;
+    SafeReadU32(cd + OFF_CD_PROG_ARCHETYPE, &cd_arch);
+
+    int count = 0;
+    for (int idx = 0; idx < 3; idx++) {
+        uintptr_t pd = candidates[idx];
+        if (!pd) continue;
+        int dup = 0;
+        for (int j = 0; j < count; j++) {
+            if (out_pds[j] == pd) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+        if (!(require_writable ? IsWritablePtr(pd, min_size) : IsReadablePtr(pd, min_size))) continue;
+        uint32_t pd_arch_bits = 0;
+        if (!SafeReadU32(pd + OFF_PD_ARCHETYPE_BITS, &pd_arch_bits)) continue;
+        if (((pd_arch_bits >> 7) & 0x1fU) != (cd_arch & 0x1fU)) continue;
+        out_pds[count++] = pd;
+    }
+    return count;
+}
+
+static void SnapshotAccessoriesFromPDMainThread(uintptr_t pd, int pd_count) {
+    uint32_t tmp[ACC_FIELD_COUNT];
+    for (int i = 0; i < ACC_FIELD_COUNT; i++) {
+        uint32_t v = 0;
+        if (!ReadBitfieldLE(pd, kAccFields[i].offset, kAccFields[i].startbit, kAccFields[i].size, &v)) {
+            return;
+        }
+        tmp[i] = v;
+    }
+    int prev_valid = (int)InterlockedCompareExchange(&g_live_acc_valid, 0, 0);
+    int prev_cnt = (int)InterlockedCompareExchange(&g_live_acc_pd_count, 0, 0);
+    if (!prev_valid || prev_cnt != pd_count || memcmp(g_live_acc_vals, tmp, sizeof(tmp)) != 0) {
+        memcpy(g_live_acc_vals, tmp, sizeof(tmp));
+        InterlockedExchange(&g_live_acc_pd_count, (LONG)pd_count);
+        InterlockedExchange(&g_live_acc_valid, 1);
+        InterlockedExchange(&g_acc_state_dirty, 1);
+    }
+}
+
+static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged, int try_lock) {
+    uintptr_t pds[3] = {0, 0, 0};
+    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+    if (pd_count <= 0) {
+        if (!quiet_if_unchanged) {
+            snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
+                     "MyPLAYER PLAYERDATA not active in memory yet (enter Locker/Neighborhood/Game)");
+            InterlockedExchange(&g_acc_last_ok, 0);
+        }
+        return;
+    }
+
+    uint8_t local_has[ACC_FIELD_COUNT];
+    uint32_t local_vals[ACC_FIELD_COUNT];
+    int local_count = 0;
+    if (!g_acc_cs_init) return;
+    if (try_lock) {
+        if (!TryEnterCriticalSection(&g_acc_cs)) return;
+    } else {
+        EnterCriticalSection(&g_acc_cs);
+    }
+    local_count = g_saved_acc_count;
+    memcpy(local_has, g_saved_acc_has, sizeof(local_has));
+    memcpy(local_vals, g_saved_acc_vals, sizeof(local_vals));
+    LeaveCriticalSection(&g_acc_cs);
+
+    if (local_count <= 0) {
+        SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
+        if (!quiet_if_unchanged) {
+            snprintf(g_acc_result_msg, sizeof(g_acc_result_msg), "No saved accessory fields to apply");
+            InterlockedExchange(&g_acc_last_ok, 0);
+        }
+        return;
+    }
+
+    int written = 0;
+    int changed = 0;
+    for (int p = 0; p < pd_count; p++) {
+        for (int i = 0; i < ACC_FIELD_COUNT; i++) {
+            if (!local_has[i]) continue;
+            uint32_t target = local_vals[i];
+            if (target > kAccFields[i].max_val) continue;
+            uint32_t cur = 0;
+            if (ReadBitfieldLE(pds[p], kAccFields[i].offset, kAccFields[i].startbit, kAccFields[i].size, &cur) &&
+                cur != target) {
+                if (WriteBitfieldLE(pds[p], kAccFields[i].offset, kAccFields[i].startbit, kAccFields[i].size, target)) {
+                    changed++;
+                }
+            }
+            written++;
+        }
+    }
+
+    InterlockedExchange(&g_saved_acc_applied_once, 1);
+    SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
+
+    if (!quiet_if_unchanged || changed > 0) {
+        snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
+                 "Applied %d accessory field(s) across %d PlayerData (%d modified)",
+                 local_count, pd_count, changed);
+        InterlockedExchange(&g_acc_last_ok, 1);
+        BridgeLog("OK: %s (writes=%d)", g_acc_result_msg, written);
+    }
+}
+
+static void ClearAccessoriesMainThread(uintptr_t cd) {
+    uintptr_t pds[3] = {0, 0, 0};
+    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+    if (pd_count <= 0) {
+        snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
+                 "MyPLAYER PLAYERDATA not active in memory yet");
+        InterlockedExchange(&g_acc_last_ok, 0);
+        return;
+    }
+
+    int changed = 0;
+    for (int p = 0; p < pd_count; p++) {
+        for (int i = 0; i < ACC_FIELD_COUNT; i++) {
+            if (!kAccFields[i].clearable) continue;
+            uint32_t cur = 0;
+            if (ReadBitfieldLE(pds[p], kAccFields[i].offset, kAccFields[i].startbit, kAccFields[i].size, &cur) &&
+                cur != 0U) {
+                if (WriteBitfieldLE(pds[p], kAccFields[i].offset, kAccFields[i].startbit, kAccFields[i].size, 0U)) {
+                    changed++;
+                }
+            }
+        }
+    }
+
+    SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
+    snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
+             "Cleared body accessories on %d PlayerData (%d field(s) updated)",
+             pd_count, changed);
+    InterlockedExchange(&g_acc_last_ok, 1);
+    BridgeLog("OK: %s", g_acc_result_msg);
+}
+
+static int ParseAccessoriesFile(const char *path,
+                                uint8_t out_has[ACC_FIELD_COUNT],
+                                uint32_t out_vals[ACC_FIELD_COUNT],
+                                int *out_count,
+                                char *out_preset,
+                                size_t preset_sz,
+                                int *out_auto_apply) {
+    if (!path || !path[0]) return -1;
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+
+    memset(out_has, 0, ACC_FIELD_COUNT * sizeof(uint8_t));
+    memset(out_vals, 0, ACC_FIELD_COUNT * sizeof(uint32_t));
+    if (out_preset && preset_sz > 0) out_preset[0] = '\0';
+    if (out_auto_apply) *out_auto_apply = 1;
+
+    int count = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '\r' || *p == '\n') continue;
+        if (*p == '#') {
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+            if (strncmp(p, "preset=", 7) == 0 && out_preset) {
+                SanitizeToken(p + 7, out_preset, preset_sz);
+            } else if (strncmp(p, "auto_apply=", 11) == 0 && out_auto_apply) {
+                *out_auto_apply = (atoi(p + 11) != 0) ? 1 : 0;
+            }
+            continue;
+        }
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char key_tok[64] = {0};
+        SanitizeToken(p, key_tok, sizeof(key_tok));
+        int idx = FindAccFieldIndex(key_tok);
+        if (idx < 0) continue;
+
+        char *vp = eq + 1;
+        while (*vp == ' ' || *vp == '\t') vp++;
+        errno = 0;
+        char *endp = NULL;
+        unsigned long val = strtoul(vp, &endp, 0);
+        if (errno != 0 || endp == vp || val > (unsigned long)kAccFields[idx].max_val) continue;
+        if (!out_has[idx]) {
+            out_has[idx] = 1;
+            count++;
+        }
+        out_vals[idx] = (uint32_t)val;
+    }
+    fclose(f);
+    if (out_count) *out_count = count;
+    return count;
+}
+
+static int SaveOfflineAccessoriesLocked(void) {
+    if (!g_acc_persist_path[0]) return 0;
+    char tmp[MAX_PATH * 2 + 16];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", g_acc_persist_path);
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) return 0;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+
+    fprintf(f, "# preset=%s\n", g_saved_acc_preset);
+    fprintf(f, "# auto_apply=%d\n", g_saved_acc_auto_apply ? 1 : 0);
+    for (int i = 0; i < ACC_FIELD_COUNT; i++) {
+        if (g_saved_acc_has[i]) {
+            fprintf(f, "%s=%u\n", kAccFields[i].name, (unsigned)g_saved_acc_vals[i]);
+        }
+    }
+    fclose(f);
+    MoveFileExA(tmp, g_acc_persist_path, MOVEFILE_REPLACE_EXISTING);
+    return 1;
+}
+
+static void WriteAccessoriesStateJson(void) {
+    if (!g_acc_state_path[0] || !g_acc_state_tmp_path[0] || !g_acc_cs_init) return;
+
+    int live_valid = (InterlockedCompareExchange(&g_live_acc_valid, 0, 0) != 0);
+    int pd_count = (int)InterlockedCompareExchange(&g_live_acc_pd_count, 0, 0);
+    uint32_t live_copy[ACC_FIELD_COUNT];
+    if (live_valid) {
+        memcpy(live_copy, g_live_acc_vals, sizeof(live_copy));
+    }
+
+    uint8_t saved_has[ACC_FIELD_COUNT];
+    uint32_t saved_vals[ACC_FIELD_COUNT];
+    int auto_apply = 1;
+    char preset[64] = {0};
+
+    EnterCriticalSection(&g_acc_cs);
+    memcpy(saved_has, g_saved_acc_has, sizeof(saved_has));
+    memcpy(saved_vals, g_saved_acc_vals, sizeof(saved_vals));
+    auto_apply = g_saved_acc_auto_apply;
+    snprintf(preset, sizeof(preset), "%s", g_saved_acc_preset);
+    LeaveCriticalSection(&g_acc_cs);
+
+    FILE *f = fopen(g_acc_state_tmp_path, "wb");
+    if (!f) return;
+
+    fprintf(f,
+        "{\n"
+        "  \"ok\": true,\n"
+        "  \"live_valid\": %s,\n"
+        "  \"pd_count\": %d,\n"
+        "  \"auto_apply\": %s,\n"
+        "  \"active_preset\": \"%s\",\n"
+        "  \"values\": {",
+        live_valid ? "true" : "false",
+        pd_count,
+        auto_apply ? "true" : "false",
+        preset
+    );
+
+    int emitted = 0;
+    for (int i = 0; i < ACC_FIELD_COUNT; i++) {
+        if (!live_valid && !saved_has[i]) continue;
+        uint32_t val = live_valid ? live_copy[i] : saved_vals[i];
+        fprintf(f, "%s\n    \"%s\": %u", emitted ? "," : "", kAccFields[i].name, (unsigned)val);
+        emitted++;
+    }
+    fprintf(f, "%s}\n}\n", emitted ? "\n  " : "");
+    fclose(f);
+    MoveFileExA(g_acc_state_tmp_path, g_acc_state_path, MOVEFILE_REPLACE_EXISTING);
+}
+
+static void LoadOfflineAccessories(void) {
+    if (!g_acc_cs_init) return;
+    uint8_t has[ACC_FIELD_COUNT];
+    uint32_t vals[ACC_FIELD_COUNT];
+    int count = 0;
+    int auto_apply = 1;
+    char preset[64] = {0};
+    if (ParseAccessoriesFile(g_acc_persist_path, has, vals, &count, preset, sizeof(preset), &auto_apply) < 0) {
+        WriteAccessoriesStateJson();
+        return;
+    }
+
+    EnterCriticalSection(&g_acc_cs);
+    memcpy(g_saved_acc_has, has, sizeof(has));
+    memcpy(g_saved_acc_vals, vals, sizeof(vals));
+    g_saved_acc_count = count;
+    g_saved_acc_auto_apply = auto_apply;
+    snprintf(g_saved_acc_preset, sizeof(g_saved_acc_preset), "%s", preset);
+    InterlockedExchange(&g_saved_acc_applied_once, 0);
+    LeaveCriticalSection(&g_acc_cs);
+
+    WriteAccessoriesStateJson();
+    if (count > 0) {
+        BridgeLog("Loaded %d offline accessory setting(s) from offline_accessories.txt (preset=%s auto=%d)",
+                  count, preset[0] ? preset : "custom", auto_apply);
+    }
+}
+
+static int RequestAccessoriesMainThread(LONG req_mode, char *msg, size_t msg_sz) {
+    if (!g_acc_sigs_ok || !g_hook_gamemode_ok) {
+        snprintf(msg, msg_sz, "Accessories bridge not active yet (restart NBA 2K22)");
+        return 0;
+    }
+    int mode = GetRealGameMode();
+    if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
+        snprintf(msg, msg_sz, "Load a MyCAREER save first for live accessory updates");
+        return 0;
+    }
+    if (GetCareerDataPtr() == 0) {
+        snprintf(msg, msg_sz, "CAREERMODE_DATA not active yet");
+        return 0;
+    }
+
+    LONG prev_seq = InterlockedCompareExchange(&g_acc_done_seq, 0, 0);
+    InterlockedExchange(&g_acc_req_mode, req_mode);
+
+    for (int iter = 0; iter < 60; iter++) {
+        if (InterlockedCompareExchange(&g_acc_done_seq, 0, 0) != prev_seq) {
+            snprintf(msg, msg_sz, "%s", g_acc_result_msg);
+            return (int)InterlockedCompareExchange(&g_acc_last_ok, 0, 0);
+        }
+        Sleep(25);
+    }
+
+    InterlockedExchange(&g_acc_req_mode, 0);
+    snprintf(msg, msg_sz, "Timed out waiting for game main thread");
+    return 0;
+}
+
+static int ApplyAccessoriesCommand(char *msg, size_t msg_sz) {
+    uint8_t has[ACC_FIELD_COUNT];
+    uint32_t vals[ACC_FIELD_COUNT];
+    int count = 0;
+    int auto_apply = 1;
+    char preset[64] = {0};
+    if (ParseAccessoriesFile(g_acc_cmd_path, has, vals, &count, preset, sizeof(preset), &auto_apply) <= 0) {
+        snprintf(msg, msg_sz, "accessories_cmd.txt missing or empty");
+        return 0;
+    }
+
+    EnterCriticalSection(&g_acc_cs);
+    memcpy(g_saved_acc_has, has, sizeof(has));
+    memcpy(g_saved_acc_vals, vals, sizeof(vals));
+    g_saved_acc_count = count;
+    g_saved_acc_auto_apply = auto_apply;
+    snprintf(g_saved_acc_preset, sizeof(g_saved_acc_preset), "%s", preset);
+    InterlockedExchange(&g_saved_acc_applied_once, 0);
+    SaveOfflineAccessoriesLocked();
+    LeaveCriticalSection(&g_acc_cs);
+    InterlockedExchange(&g_acc_state_dirty, 1);
+
+    int mode = GetRealGameMode();
+    if (g_acc_sigs_ok && g_hook_gamemode_ok &&
+        (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE) &&
+        GetCareerDataPtr() != 0) {
+        int ok = RequestAccessoriesMainThread(1L, msg, msg_sz);
+        if (InterlockedExchange(&g_acc_state_dirty, 0) != 0 || !ok) {
+            WriteAccessoriesStateJson();
+        }
+        return ok;
+    }
+
+    WriteAccessoriesStateJson();
+    snprintf(msg, msg_sz, "Saved %d accessory field(s) to offline_accessories.txt (auto-applies on MyCAREER load)", count);
+    return 1;
+}
+
+static int ClearAccessoriesCommand(char *msg, size_t msg_sz) {
+    EnterCriticalSection(&g_acc_cs);
+    memset(g_saved_acc_has, 0, sizeof(g_saved_acc_has));
+    memset(g_saved_acc_vals, 0, sizeof(g_saved_acc_vals));
+    g_saved_acc_count = 0;
+    g_saved_acc_preset[0] = '\0';
+    InterlockedExchange(&g_saved_acc_applied_once, 0);
+    SaveOfflineAccessoriesLocked();
+    LeaveCriticalSection(&g_acc_cs);
+    InterlockedExchange(&g_acc_state_dirty, 1);
+
+    int mode = GetRealGameMode();
+    if (g_acc_sigs_ok && g_hook_gamemode_ok &&
+        (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE) &&
+        GetCareerDataPtr() != 0) {
+        int ok = RequestAccessoriesMainThread(3L, msg, msg_sz);
+        if (InterlockedExchange(&g_acc_state_dirty, 0) != 0 || !ok) {
+            WriteAccessoriesStateJson();
+        }
+        return ok;
+    }
+
+    WriteAccessoriesStateJson();
+    snprintf(msg, msg_sz, "Cleared saved body accessory preset");
+    return 1;
+}
+
+static int RefreshAccessoriesCommand(char *msg, size_t msg_sz) {
+    int ok = RequestAccessoriesMainThread(2L, msg, msg_sz);
+    if (InterlockedExchange(&g_acc_state_dirty, 0) != 0) {
+        WriteAccessoriesStateJson();
+    }
+    return ok;
+}
+
 __attribute__((noinline))
 static void ServiceMainThreadProgressionTasks(int mode) {
-    if ((!g_prog_sigs_ok && !g_badge_sigs_ok) ||
+    if ((!g_prog_sigs_ok && !g_badge_sigs_ok && !g_acc_sigs_ok) ||
         (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE)) {
         return;
     }
     LONG ovr_req = g_prog_sigs_ok ? InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0) : 0;
     LONG badge_req = g_badge_sigs_ok ? InterlockedCompareExchange(&g_badge_auto_req_pending, 0, 0) : 0;
+    LONG acc_req = g_acc_sigs_ok ? InterlockedCompareExchange(&g_acc_req_mode, 0, 0) : 0;
     ULONGLONG now = GetTickCount64();
     int poll_due = (now >= (ULONGLONG)g_live_ovr_last_tick + 1000ULL);
-    if (!ovr_req && !badge_req && !poll_due) return;
+    if (!ovr_req && !badge_req && !acc_req && !poll_due) return;
 
     if (InterlockedCompareExchange(&g_attr_max_in_progress, 1, 0) != 0) return;
 
@@ -3355,6 +3954,39 @@ static void ServiceMainThreadProgressionTasks(int mode) {
                 InterlockedIncrement(&g_badge_auto_done_seq);
             }
         }
+        if (g_acc_sigs_ok && InterlockedCompareExchange(&g_acc_req_mode, 0, 0) != 0) {
+            LONG claimed = InterlockedExchange(&g_acc_req_mode, 0);
+            if (claimed != 0) {
+                uintptr_t cd = 0;
+                if (IsProgressionDataReady(&cd)) {
+                    if (claimed == 1L) {
+                        ApplySavedAccessoriesMainThread(cd, 0, 0);
+                    } else if (claimed == 3L) {
+                        ClearAccessoriesMainThread(cd);
+                    } else {
+                        uintptr_t pds[3] = {0, 0, 0};
+                        int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+                        if (pd_count > 0) {
+                            SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
+                            snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
+                                     "Refreshed %d accessory field(s) from %d PlayerData",
+                                     ACC_FIELD_COUNT, pd_count);
+                            InterlockedExchange(&g_acc_last_ok, 1);
+                        } else {
+                            snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
+                                     "MyPLAYER PLAYERDATA not active in memory yet");
+                            InterlockedExchange(&g_acc_last_ok, 0);
+                        }
+                    }
+                } else {
+                    snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
+                             "MyCAREER progression data not ready yet");
+                    InterlockedExchange(&g_acc_last_ok, 0);
+                }
+                handled_req = 1;
+                InterlockedIncrement(&g_acc_done_seq);
+            }
+        }
         if (handled_req) {
             g_live_ovr_last_tick = (LONG64)now;
         } else if (poll_due) {
@@ -3370,9 +4002,30 @@ static void ServiceMainThreadProgressionTasks(int mode) {
                     }
                     RefreshLiveBadgeMetaMainThread(cd);
                 }
+                if (g_acc_sigs_ok) {
+                    uintptr_t pds[3] = {0, 0, 0};
+                    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+                    if (pd_count > 0) {
+                        if (g_saved_acc_count > 0 &&
+                            (g_saved_acc_auto_apply || !InterlockedCompareExchange(&g_saved_acc_applied_once, 0, 0))) {
+                            ApplySavedAccessoriesMainThread(cd, 1, 1);
+                        } else {
+                            SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
+                        }
+                    } else {
+                        int prev_v = (int)InterlockedExchange(&g_live_acc_valid, 0);
+                        InterlockedExchange(&g_live_acc_pd_count, 0);
+                        InterlockedExchange(&g_saved_acc_applied_once, 0);
+                        if (prev_v) InterlockedExchange(&g_acc_state_dirty, 1);
+                    }
+                }
             } else {
                 InterlockedExchange(&g_live_ovr_valid, 0);
                 InterlockedExchange(&g_live_badge_meta_valid, 0);
+                int prev_v = (int)InterlockedExchange(&g_live_acc_valid, 0);
+                InterlockedExchange(&g_live_acc_pd_count, 0);
+                InterlockedExchange(&g_saved_acc_applied_once, 0);
+                if (prev_v) InterlockedExchange(&g_acc_state_dirty, 1);
             }
         }
     }
@@ -3888,6 +4541,12 @@ static void ProcessPendingCommand(void) {
         int64_t slot_idx = -1;
         JsonGetI64(txt, "slot", &slot_idx);
         RemoveTattooCommand((int)slot_idx, msg, sizeof(msg));
+    } else if (strcmp(action, "accessories_apply") == 0) {
+        ApplyAccessoriesCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "accessories_clear") == 0) {
+        ClearAccessoriesCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "accessories_refresh") == 0) {
+        RefreshAccessoriesCommand(msg, sizeof(msg));
     } else {
         snprintf(msg, sizeof(msg), "Unknown action: %s", action);
     }
@@ -4250,6 +4909,14 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"upgrades_left\": %d,\n"
         "    \"endgame_progress\": %.1f\n"
         "  },\n"
+        "  \"accessories\": {\n"
+        "    \"sigs_ok\": %s,\n"
+        "    \"live_valid\": %s,\n"
+        "    \"pd_count\": %d,\n"
+        "    \"saved_count\": %d,\n"
+        "    \"auto_apply\": %s,\n"
+        "    \"active_preset\": \"%s\"\n"
+        "  },\n"
         "  \"config\": {\n"
         "    \"cutscene_bridge\": %d,\n"
         "    \"bypass_validate_clothes\": %d,\n"
@@ -4305,6 +4972,12 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         prog_total,
         prog_left,
         prog_eg,
+        g_acc_sigs_ok ? "true" : "false",
+        (InterlockedCompareExchange(&g_live_acc_valid, 0, 0) != 0) ? "true" : "false",
+        (int)InterlockedCompareExchange(&g_live_acc_pd_count, 0, 0),
+        g_saved_acc_count,
+        g_saved_acc_auto_apply ? "true" : "false",
+        g_saved_acc_preset,
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
         g_cfg.freeze_sp ? 1 : 0,
@@ -4343,6 +5016,10 @@ static void InitPaths(void) {
     snprintf(g_tattoo_pack_cmd_path, sizeof(g_tattoo_pack_cmd_path), "%.450s\\tattoo_pack_cmd.txt", g_bridge_dir);
     snprintf(g_tattoo_slots_path, sizeof(g_tattoo_slots_path), "%.450s\\tattoos_slots.json", g_bridge_dir);
     snprintf(g_tattoo_slots_tmp_path, sizeof(g_tattoo_slots_tmp_path), "%.450s\\tattoos_slots.json.tmp", g_bridge_dir);
+    snprintf(g_acc_persist_path, sizeof(g_acc_persist_path), "%.450s\\offline_accessories.txt", g_bridge_dir);
+    snprintf(g_acc_cmd_path, sizeof(g_acc_cmd_path), "%.450s\\accessories_cmd.txt", g_bridge_dir);
+    snprintf(g_acc_state_path, sizeof(g_acc_state_path), "%.450s\\accessories_state.json", g_bridge_dir);
+    snprintf(g_acc_state_tmp_path, sizeof(g_acc_state_tmp_path), "%.450s\\accessories_state.json.tmp", g_bridge_dir);
 }
 
 static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
@@ -4351,6 +5028,8 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_inv_cs_init = 1;
     InitializeCriticalSection(&g_tat_cs);
     g_tat_cs_init = 1;
+    InitializeCriticalSection(&g_acc_cs);
+    g_acc_cs_init = 1;
     InitPaths();
     /* Start a clean session log */
     FILE *lf = fopen(g_log_path, "w");
@@ -4418,8 +5097,10 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_hook_inv_reset_ok = InstallInvResetHook();
     g_prog_sigs_ok = VerifyProgressionSignatures();
     g_badge_sigs_ok = VerifyBadgeSignatures();
+    g_acc_sigs_ok = VerifyAccessoriesSignatures();
     InstallTattooHooks();
     LoadOfflineTattoos();
+    LoadOfflineAccessories();
     g_hook_netmode_ok = InstallGetArenaNetModeHook();
     g_hook_tkworld_activate_ok = InstallTkWorldActivateHook();
     g_hook_prelude_practice_ok = InstallPreludePracticeHook();
@@ -4480,6 +5161,9 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
 
         TkWorldDiag tk_diag;
         PollTkWorldDiagnostics(&tk_diag);
+        if (InterlockedExchange(&g_acc_state_dirty, 0) != 0) {
+            WriteAccessoriesStateJson();
+        }
         WriteStateJson(&tk_diag);
         Sleep(200);
     }
