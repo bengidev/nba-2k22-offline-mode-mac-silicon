@@ -40,10 +40,16 @@ class AccessoriesTests(unittest.TestCase):
                 seen_bits[bit] = f["key"]
 
         expected = {
-            "HEADBAND": (0x2F3, 4, 3),
+            "HEADBAND": (0x2F3, 4, 4),
+            "PREGAME_OUTFIT": (0x369, 4, 2),
             "LEFT_ARM": (0x155, 2, 5),
+            "LEFT_ELBOW": (0x158, 0, 4),
             "RIGHT_ARM": (0x156, 5, 5),
+            "RIGHT_ELBOW": (0x159, 2, 4),
             "SHORTS": (0x167, 6, 2),
+            "LEFT_ANKLE": (0x165, 4, 3),
+            "RIGHT_ANKLE": (0x166, 5, 3),
+            "SHOE_LOCKED_VENDOR": (0x147, 2, 6),
             "SHOE_HOME": (0x144, 0, 13),
             "SHOE_AWAY": (0x145, 5, 13),
             "SOCK_LENGTH_HOME": (0x131, 3, 3),
@@ -52,6 +58,15 @@ class AccessoriesTests(unittest.TestCase):
         for key, (off, sb, sz) in expected.items():
             f = ac.FIELD_BY_KEY[key]
             self.assertEqual((f["offset"], f["startbit"], f["size"]), (off, sb, sz), key)
+
+        # CAREERMODE_ARCHETYPE occupies PLAYERDATA + 0x368 bits 7..11 (byte 0x368.7..0x369.3).
+        archetype_bits = range(0x368 * 8 + 7, 0x368 * 8 + 12)
+        for bit in archetype_bits:
+            self.assertNotIn(
+                bit,
+                seen_bits,
+                f"Accessory bitfield overlaps CAREERMODE_ARCHETYPE at 0x{bit // 8:x}.{bit % 8}",
+            )
 
     def test_c_table_matches_python_catalog_exactly(self) -> None:
         c_src = (REPO_ROOT / "bridge_src" / "bridge_core.c").read_text(encoding="utf-8")

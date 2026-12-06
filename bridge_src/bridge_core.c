@@ -227,6 +227,11 @@ static void BridgeLog(const char *fmt, ...) {
     fclose(f);
 }
 
+static uintptr_t g_self_base = 0;
+static uintptr_t g_self_end = 0;
+static PVOID g_veh_handle = NULL;
+static volatile LONG g_crash_logged = 0;
+
 /* VirtualQuery memory safety helpers */
 static int IsReadablePtr(uintptr_t addr, size_t len) {
     if (addr < 0x10000ULL || len == 0) return 0;
@@ -359,6 +364,90 @@ static int SafeWriteU8(uintptr_t addr, uint8_t val) {
 }
 
 static void ServiceMainThreadProgressionTasks(int mode);
+
+static void CacheSelfImageBounds(HMODULE mod) {
+    uintptr_t base = (uintptr_t)mod;
+    if (!base || !IsReadablePtr(base, sizeof(IMAGE_DOS_HEADER))) return;
+    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x1000) return;
+    uintptr_t nt_addr = base + (uintptr_t)dos->e_lfanew;
+    if (!IsReadablePtr(nt_addr, sizeof(IMAGE_NT_HEADERS64))) return;
+    const IMAGE_NT_HEADERS64 *nt = (const IMAGE_NT_HEADERS64*)nt_addr;
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    g_self_base = base;
+    g_self_end = base + (uintptr_t)nt->OptionalHeader.SizeOfImage;
+}
+
+static void FormatCrashAddrTag(uintptr_t addr, char *dst, size_t dst_sz) {
+    if (addr >= EXPECTED_IMAGE_BASE && addr < EXPECTED_IMAGE_BASE + 0x06dba000ULL) {
+        snprintf(dst, dst_sz, "NBA2K22.exe+0x%llx", (unsigned long long)(addr - EXPECTED_IMAGE_BASE));
+    } else if (g_self_base != 0 && addr >= g_self_base && addr < g_self_end) {
+        snprintf(dst, dst_sz, "dinput8.dll+0x%llx", (unsigned long long)(addr - g_self_base));
+    } else {
+        snprintf(dst, dst_sz, "external");
+    }
+}
+
+static LONG CALLBACK BridgeCrashDiagVEH(PEXCEPTION_POINTERS ep) {
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    DWORD code = er->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION &&
+        code != EXCEPTION_INT_DIVIDE_BY_ZERO &&
+        code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_STACK_OVERFLOW &&
+        code != EXCEPTION_PRIV_INSTRUCTION) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (InterlockedCompareExchange(&g_crash_logged, 1, 0) != 0) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    const CONTEXT *ctx = ep->ContextRecord;
+    uintptr_t rip = (uintptr_t)ctx->Rip;
+    char rva_tag[64];
+    FormatCrashAddrTag(rip, rva_tag, sizeof(rva_tag));
+
+    unsigned long long p0 = (er->NumberParameters >= 1) ? (unsigned long long)er->ExceptionInformation[0] : 0ULL;
+    unsigned long long p1 = (er->NumberParameters >= 2) ? (unsigned long long)er->ExceptionInformation[1] : 0ULL;
+    BridgeLog("CRASH_DIAG exc=0x%08lX rip=0x%llx (%s) tid=%lu nparams=%lu p0=0x%llx p1=0x%llx",
+              (unsigned long)code, (unsigned long long)rip, rva_tag,
+              (unsigned long)GetCurrentThreadId(), (unsigned long)er->NumberParameters, p0, p1);
+    BridgeLog("CRASH_DIAG_REGS rax=0x%llx rbx=0x%llx rcx=0x%llx rdx=0x%llx rsi=0x%llx rdi=0x%llx rbp=0x%llx rsp=0x%llx",
+              (unsigned long long)ctx->Rax, (unsigned long long)ctx->Rbx,
+              (unsigned long long)ctx->Rcx, (unsigned long long)ctx->Rdx,
+              (unsigned long long)ctx->Rsi, (unsigned long long)ctx->Rdi,
+              (unsigned long long)ctx->Rbp, (unsigned long long)ctx->Rsp);
+    BridgeLog("CRASH_DIAG_REGS2 r8=0x%llx r9=0x%llx r10=0x%llx r11=0x%llx r12=0x%llx r13=0x%llx r14=0x%llx r15=0x%llx",
+              (unsigned long long)ctx->R8, (unsigned long long)ctx->R9,
+              (unsigned long long)ctx->R10, (unsigned long long)ctx->R11,
+              (unsigned long long)ctx->R12, (unsigned long long)ctx->R13,
+              (unsigned long long)ctx->R14, (unsigned long long)ctx->R15);
+
+    char stack_line[512] = {0};
+    size_t used = 0;
+    int hits = 0;
+    uintptr_t rsp = (uintptr_t)ctx->Rsp;
+    for (size_t off = 0; off <= 0x400U && hits < 12; off += sizeof(uint64_t)) {
+        uintptr_t sp_slot = rsp + off;
+        if (!IsReadablePtr(sp_slot, sizeof(uint64_t))) break;
+        uintptr_t val = (uintptr_t)*(const volatile uint64_t*)sp_slot;
+        int in_exe_text = (val >= 0x140001000ULL && val < 0x1421f3800ULL);
+        int in_self = (g_self_base != 0 && val >= g_self_base && val < g_self_end);
+        if (!in_exe_text && !in_self) continue;
+        char tag[64];
+        FormatCrashAddrTag(val, tag, sizeof(tag));
+        int n = snprintf(stack_line + used, sizeof(stack_line) - used,
+                         "%s[+0x%zx]=%s", hits ? " " : "", off, tag);
+        if (n <= 0 || (size_t)n >= sizeof(stack_line) - used) break;
+        used += (size_t)n;
+        hits++;
+    }
+    BridgeLog("CRASH_DIAG_STACK %s", stack_line[0] ? stack_line : "(none)");
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 
 /* Hook_GameMode_GetMode:
  * Intercepts 0x140ede630. Reads real mode from [0x14632b470]+4.
@@ -3450,19 +3539,19 @@ typedef struct AccFieldDesc {
 
 #define ACC_FIELD_COUNT 79
 static const AccFieldDesc kAccFields[ACC_FIELD_COUNT] = {
-    {"HEADBAND", 0x2F3U, 4U, 3U, 4U, 1U},
+    {"HEADBAND", 0x2F3U, 4U, 4U, 4U, 1U},
     {"HEADBAND_LOGO_POSITION", 0x344U, 0U, 3U, 6U, 0U},
     {"HEADBAND_FREQUENCY", 0x34CU, 0U, 3U, 4U, 0U},
     {"UNDERSHIRT", 0x31BU, 2U, 2U, 2U, 1U},
     {"UNDERSHIRT_COLOR_HOME", 0x1A0U, 4U, 3U, 6U, 0U},
     {"UNDERSHIRT_COLOR_AWAY", 0x31DU, 3U, 3U, 6U, 0U},
     {"SHIRTS_ITEM_FREQUENCY", 0x34CU, 3U, 3U, 4U, 0U},
-    {"PREGAME_OUTFIT", 0x369U, 3U, 2U, 3U, 0U},
+    {"PREGAME_OUTFIT", 0x369U, 4U, 2U, 3U, 0U},
     {"LEFT_ARM", 0x155U, 2U, 5U, 22U, 1U},
     {"LEFT_ARM_HOME_COLOR", 0x155U, 7U, 3U, 6U, 0U},
     {"LEFT_ARM_AWAY_COLOR", 0x156U, 2U, 3U, 6U, 0U},
     {"LEFT_ARM_FREQUENCY", 0x34EU, 5U, 3U, 4U, 0U},
-    {"LEFT_ELBOW", 0x158U, 0U, 3U, 6U, 1U},
+    {"LEFT_ELBOW", 0x158U, 0U, 4U, 6U, 1U},
     {"LEFT_ELBOW_HOME_COLOR", 0x158U, 4U, 3U, 6U, 0U},
     {"LEFT_ELBOW_AWAY_COLOR", 0x158U, 7U, 3U, 6U, 0U},
     {"LEFT_ELBOW_FREQUENCY", 0x34DU, 7U, 3U, 4U, 0U},
@@ -3478,7 +3567,7 @@ static const AccFieldDesc kAccFields[ACC_FIELD_COUNT] = {
     {"RIGHT_ARM_HOME_COLOR", 0x157U, 2U, 3U, 6U, 0U},
     {"RIGHT_ARM_AWAY_COLOR", 0x157U, 5U, 3U, 6U, 0U},
     {"RIGHT_ARM_FREQUENCY", 0x34FU, 1U, 3U, 4U, 0U},
-    {"RIGHT_ELBOW", 0x159U, 2U, 3U, 6U, 1U},
+    {"RIGHT_ELBOW", 0x159U, 2U, 4U, 6U, 1U},
     {"RIGHT_ELBOW_HOME_COLOR", 0x159U, 6U, 3U, 6U, 0U},
     {"RIGHT_ELBOW_AWAY_COLOR", 0x15AU, 1U, 3U, 6U, 0U},
     {"RIGHT_ELBOW_FREQUENCY", 0x34EU, 2U, 3U, 4U, 0U},
@@ -3514,11 +3603,11 @@ static const AccFieldDesc kAccFields[ACC_FIELD_COUNT] = {
     {"RIGHT_KNEE_AWAY_COLOR", 0x165U, 1U, 3U, 6U, 0U},
     {"RIGHT_KNEE_FREQUENCY", 0x351U, 3U, 3U, 4U, 0U},
     {"KNEE_FREQUENCY_PAIRED", 0x1B7U, 7U, 1U, 1U, 0U},
-    {"LEFT_ANKLE", 0x165U, 4U, 2U, 3U, 1U},
+    {"LEFT_ANKLE", 0x165U, 4U, 3U, 3U, 1U},
     {"LEFT_ANKLE_HOME_COLOR", 0x165U, 7U, 3U, 6U, 0U},
     {"LEFT_ANKLE_AWAY_COLOR", 0x166U, 2U, 3U, 6U, 0U},
     {"LEFT_ANKLE_FREQUENCY", 0x351U, 6U, 3U, 4U, 0U},
-    {"RIGHT_ANKLE", 0x166U, 5U, 2U, 3U, 1U},
+    {"RIGHT_ANKLE", 0x166U, 5U, 3U, 3U, 1U},
     {"RIGHT_ANKLE_HOME_COLOR", 0x167U, 0U, 3U, 6U, 0U},
     {"RIGHT_ANKLE_AWAY_COLOR", 0x167U, 3U, 3U, 6U, 0U},
     {"RIGHT_ANKLE_FREQUENCY", 0x352U, 1U, 3U, 4U, 0U},
@@ -3526,7 +3615,7 @@ static const AccFieldDesc kAccFields[ACC_FIELD_COUNT] = {
     {"SOCK_LENGTH_AWAY", 0x131U, 6U, 3U, 7U, 0U},
     {"SOCK_COLOR_HOME", 0x132U, 1U, 3U, 4U, 0U},
     {"SOCK_COLOR_AWAY", 0x132U, 4U, 3U, 4U, 0U},
-    {"SHOE_LOCKED_VENDOR", 0x147U, 2U, 5U, 19U, 0U},
+    {"SHOE_LOCKED_VENDOR", 0x147U, 2U, 6U, 19U, 0U},
     {"SHOE_HOME", 0x144U, 0U, 13U, 8191U, 0U},
     {"SHOE_AWAY", 0x145U, 5U, 13U, 8191U, 0U},
 };
@@ -3601,14 +3690,18 @@ static int WriteBitfieldLE(uintptr_t base, uint32_t off, uint8_t sb, uint8_t sz,
     return 1;
 }
 
-static int CollectMyPlayerPDsMainThread(uintptr_t cd, size_t min_size, int require_writable, uintptr_t out_pds[4]) {
+static int CollectMyPlayerPDsMainThread(uintptr_t cd, size_t min_size, int require_writable,
+                                        int allow_mode_ctx_vcall, uintptr_t out_pds[4]) {
     uintptr_t candidates[4] = {0, 0, 0, 0};
     uint64_t p1 = 0;
     if (SafeReadU64(ADDR_PTR_ACTIVE_MYPLAYER_PD, &p1) && p1 != 0) {
         candidates[0] = (uintptr_t)p1;
     }
     uint64_t mode_ctx = 0;
-    if (g_prog_sigs_ok && SafeReadU64(ADDR_PTR_MODE_CTX, &mode_ctx) && mode_ctx != 0) {
+    uint64_t vt = 0;
+    if (allow_mode_ctx_vcall && g_prog_sigs_ok &&
+        SafeReadU64(ADDR_PTR_MODE_CTX, &mode_ctx) && mode_ctx != 0 &&
+        SafeReadU64((uintptr_t)mode_ctx, &vt) && IsReadablePtr((uintptr_t)vt, 0x2b0U)) {
         uintptr_t p2 = (uintptr_t)((FnGetModeMyPlayerPD)ADDR_GET_MODE_MYPLAYER_PD)();
         if (p2 != 0) {
             candidates[1] = p2;
@@ -3657,6 +3750,19 @@ static int CollectMyPlayerPDsMainThread(uintptr_t cd, size_t min_size, int requi
     return count;
 }
 
+static void VerifyAndRestoreArchetypeBits(uintptr_t pd, uint32_t arch_before, const char *op_name) {
+    uint32_t arch_after = 0;
+    if (!SafeReadU32(pd + OFF_PD_ARCHETYPE_BITS, &arch_after)) return;
+    uint32_t exp_bits = (arch_before >> 7) & 0x1fU;
+    uint32_t got_bits = (arch_after >> 7) & 0x1fU;
+    if (got_bits != exp_bits) {
+        uint32_t restored = (arch_after & ~0x00000F80U) | (arch_before & 0x00000F80U);
+        SafeWriteU32(pd + OFF_PD_ARCHETYPE_BITS, restored);
+        BridgeLog("ERROR: %s altered archetype bits (%u -> %u) on pd=0x%llx; restored",
+                  op_name, (unsigned)exp_bits, (unsigned)got_bits, (unsigned long long)pd);
+    }
+}
+
 static void SnapshotAccessoriesFromPDMainThread(uintptr_t pd, int pd_count) {
     uint32_t tmp[ACC_FIELD_COUNT];
     for (int i = 0; i < ACC_FIELD_COUNT; i++) {
@@ -3676,9 +3782,8 @@ static void SnapshotAccessoriesFromPDMainThread(uintptr_t pd, int pd_count) {
     }
 }
 
-static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged, int try_lock) {
-    uintptr_t pds[4] = {0, 0, 0, 0};
-    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+static void ApplySavedAccessoriesToPDsMainThread(const uintptr_t pds[4], int pd_count,
+                                                 int quiet_if_unchanged, int try_lock) {
     if (pd_count <= 0) {
         if (!quiet_if_unchanged) {
             snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
@@ -3714,6 +3819,8 @@ static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged
     int written = 0;
     int changed = 0;
     for (int p = 0; p < pd_count; p++) {
+        uint32_t arch_before = 0;
+        int have_arch = SafeReadU32(pds[p] + OFF_PD_ARCHETYPE_BITS, &arch_before);
         for (int i = 0; i < ACC_FIELD_COUNT; i++) {
             if (!local_has[i]) continue;
             uint32_t target = local_vals[i];
@@ -3726,6 +3833,9 @@ static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged
                 }
             }
             written++;
+        }
+        if (have_arch) {
+            VerifyAndRestoreArchetypeBits(pds[p], arch_before, "ApplySavedAccessories");
         }
     }
 
@@ -3742,9 +3852,15 @@ static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged
     }
 }
 
+static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged, int try_lock) {
+    uintptr_t pds[4] = {0, 0, 0, 0};
+    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, 1, pds);
+    ApplySavedAccessoriesToPDsMainThread(pds, pd_count, quiet_if_unchanged, try_lock);
+}
+
 static void ClearAccessoriesMainThread(uintptr_t cd) {
     uintptr_t pds[4] = {0, 0, 0, 0};
-    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, 1, pds);
     if (pd_count <= 0) {
         snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
                  "MyPLAYER PLAYERDATA not active in memory yet");
@@ -3754,6 +3870,8 @@ static void ClearAccessoriesMainThread(uintptr_t cd) {
 
     int changed = 0;
     for (int p = 0; p < pd_count; p++) {
+        uint32_t arch_before = 0;
+        int have_arch = SafeReadU32(pds[p] + OFF_PD_ARCHETYPE_BITS, &arch_before);
         for (int i = 0; i < ACC_FIELD_COUNT; i++) {
             if (!kAccFields[i].clearable) continue;
             uint32_t cur = 0;
@@ -3763,6 +3881,9 @@ static void ClearAccessoriesMainThread(uintptr_t cd) {
                     changed++;
                 }
             }
+        }
+        if (have_arch) {
+            VerifyAndRestoreArchetypeBits(pds[p], arch_before, "ClearAccessories");
         }
     }
 
@@ -4680,7 +4801,7 @@ static void ServiceMainThreadProgressionTasks(int mode) {
                         ClearAccessoriesMainThread(cd);
                     } else {
                         uintptr_t pds[4] = {0, 0, 0, 0};
-                        int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+                        int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, 1, pds);
                         if (pd_count > 0) {
                             SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
                             snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
@@ -4745,11 +4866,11 @@ static void ServiceMainThreadProgressionTasks(int mode) {
                 }
                 if (g_acc_sigs_ok) {
                     uintptr_t pds[4] = {0, 0, 0, 0};
-                    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
+                    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, 0, pds);
                     if (pd_count > 0) {
                         if (g_saved_acc_count > 0 &&
                             (g_saved_acc_auto_apply || !InterlockedCompareExchange(&g_saved_acc_applied_once, 0, 0))) {
-                            ApplySavedAccessoriesMainThread(cd, 1, 1);
+                            ApplySavedAccessoriesToPDsMainThread(pds, pd_count, 1, 1);
                         } else {
                             SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
                         }
@@ -5824,6 +5945,8 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     /* Start a clean session log */
     FILE *lf = fopen(g_log_path, "w");
     if (lf) fclose(lf);
+    CacheSelfImageBounds(g_hModule);
+    g_veh_handle = AddVectoredExceptionHandler(1, BridgeCrashDiagVEH);
 
     uintptr_t image_base = (uintptr_t)GetModuleHandleA(NULL);
     BridgeLog("NBA 2K22 Offline Bridge starting (PID=%lu, ImageBase=0x%llx, GameDir=%s)",
@@ -5990,4 +6113,8 @@ void Bridge_Start(HMODULE hModule) {
 
 void Bridge_Stop(void) {
     InterlockedExchange(&g_stop_requested, 1);
+    if (g_veh_handle != NULL) {
+        RemoveVectoredExceptionHandler(g_veh_handle);
+        g_veh_handle = NULL;
+    }
 }
