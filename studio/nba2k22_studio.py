@@ -5,15 +5,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+STUDIO_DIR = Path(__file__).resolve().parent
+if str(STUDIO_DIR) not in sys.path:
+    sys.path.insert(0, str(STUDIO_DIR))
+
+import tattoo_presets as tp
 
 WORKSPACE = Path(__file__).resolve().parent.parent
 GAME_DIR = WORKSPACE / "NBA 2K22"
@@ -71,6 +80,138 @@ def write_json_atomic(path: Path, obj: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def run_save_backup() -> tuple[bool, str]:
+    if not BACKUP_SCRIPT.exists():
+        return False, "backup_saves.sh not found"
+    try:
+        proc = subprocess.run(
+            ["/bin/bash", str(BACKUP_SCRIPT)],
+            cwd=str(WORKSPACE),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        out = (proc.stdout or proc.stderr or "").strip()
+        return proc.returncode == 0, out
+    except Exception as exc:
+        return False, str(exc)
+
+
+def parse_offline_tattoos_file(path: Path) -> tuple[str, str, list[dict[str, Any]]]:
+    if not path.exists():
+        return "", "", []
+    preset = ""
+    scope = ""
+    slots: list[dict[str, Any]] = []
+    for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("#"):
+            body = line[1:].strip()
+            if body.startswith("preset="):
+                preset = body[7:].strip()
+            elif body.startswith("scope="):
+                scope = body[6:].strip()
+            continue
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        try:
+            zid = int(parts[0])
+            tid = int(parts[1])
+            x = float(parts[2])
+            y = float(parts[3])
+            sx = float(parts[4])
+            sy = float(parts[5])
+            rot = float(parts[6]) if len(parts) >= 7 else 0.0
+        except ValueError:
+            continue
+        if zid not in tp.ZONE_NAMES or not (1 <= tid <= tp.TATTOO_MAX_ID):
+            continue
+        slots.append({
+            "slot": len(slots),
+            "zone": zid,
+            "id": tid,
+            "x": x,
+            "y": y,
+            "sx": sx,
+            "sy": sy,
+            "rot": rot % 360.0,
+        })
+        if len(slots) >= tp.MAX_TATTOO_SLOTS:
+            break
+    return preset, scope, slots
+
+
+def enrich_tattoo_slot_row(raw: dict[str, Any], idx: int | None = None) -> dict[str, Any]:
+    zid = tp.resolve_tattoo_zone(raw.get("zone", 0))
+    tid = int(raw.get("id", raw.get("tattoo_id", 0)))
+    sx = float(raw.get("sx", raw.get("scale", 0.25)))
+    sy = float(raw.get("sy", sx))
+    rot = float(raw.get("rot", raw.get("rotation", 0.0)))
+    art = tp.NBA2K22_ART_CATALOG.get(tid)
+    return {
+        "slot": int(raw.get("slot", idx if idx is not None else 0)),
+        "zone": zid,
+        "zone_name": tp.ZONE_NAMES.get(zid, f"zone_{zid}"),
+        "id": tid,
+        "name": art[0] if art else f"tattoo_{tid}",
+        "label": art[1] if art else f"Tattoo #{tid}",
+        "x": round(float(raw.get("x", 0.0)), 4),
+        "y": round(float(raw.get("y", 0.0)), 4),
+        "sx": round(sx, 4),
+        "sy": round(sy, 4),
+        "rot": round(rot, 2),
+    }
+
+
+def write_offline_tattoos_and_slots(
+    bridge_dir: Path,
+    slots: list[dict[str, Any]],
+    preset: str,
+    scope: str,
+) -> None:
+    persist_path = bridge_dir / "offline_tattoos.txt"
+    slots_path = bridge_dir / "tattoos_slots.json"
+    norm_entries = [
+        {
+            "zone": tp.resolve_tattoo_zone(s["zone"]),
+            "tattoo_id": int(s.get("id", s.get("tattoo_id"))),
+            "x": float(s["x"]),
+            "y": float(s["y"]),
+            "sx": float(s.get("sx", s.get("scale", 0.25))),
+            "sy": float(s.get("sy", s.get("scale", 0.25))),
+            "rot": float(s.get("rot", s.get("rotation", 0.0))),
+        }
+        for s in slots[: tp.MAX_TATTOO_SLOTS]
+    ]
+    write_text_atomic(
+        persist_path,
+        tp.format_tattoo_pack_file(norm_entries, preset, scope=scope, replace=True),
+    )
+    enriched = [enrich_tattoo_slot_row(s, idx=i) for i, s in enumerate(norm_entries)]
+    write_json_atomic(
+        slots_path,
+        {
+            "ok": True,
+            "count": len(enriched),
+            "max_slots": tp.MAX_TATTOO_SLOTS,
+            "active_preset": preset,
+            "active_scope": scope,
+            "rts_ready": False,
+            "slots": enriched,
+        },
+    )
 
 
 def load_or_init_cfg() -> dict[str, Any]:
@@ -316,6 +457,35 @@ HTML_PAGE = r"""<!doctype html>
     button.btn.primary { background: var(--accent); border-color: var(--accent); color: #090d14; }
     button.btn.secondary { background: rgba(56,189,248,0.16); border-color: var(--accent2); color: #bae6fd; }
     button.btn.good { background: rgba(34,197,94,0.16); border-color: var(--ok); color: #bbf7d0; }
+    button.btn.danger { background: rgba(239,68,68,0.16); border-color: var(--err); color: #fecaca; }
+    button.btn.sm { padding: 5px 10px; font-size: 12px; }
+    .pill.warn { border-color: rgba(234,179,8,0.45); color: #fde68a; background: rgba(234,179,8,0.12); }
+    .pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+    .pill-btn {
+      background: var(--panel2); color: var(--muted); border: 1px solid var(--border);
+      padding: 5px 12px; border-radius: 999px; cursor: pointer; font-size: 12px; font-weight: 600;
+    }
+    .pill-btn.active { background: rgba(249,115,22,0.18); border-color: var(--accent); color: #fed7aa; }
+    .preset-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+    .preset-card {
+      background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .preset-title-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+    .preset-title-row h3 { margin: 0; font-size: 14.5px; color: #f8fafc; }
+    .preset-style-tag {
+      font-size: 11px; text-transform: uppercase; padding: 2px 8px; border-radius: 999px;
+      background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); color: #7dd3fc;
+      white-space: nowrap;
+    }
+    .preset-highlights { margin: 0; padding-left: 16px; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+    .scope-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: auto; padding-top: 6px; }
+    .tat-table-wrap { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; background: #0a0f16; }
+    table.tat-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.tat-table th, table.tat-table td {
+      padding: 7px 9px; border-bottom: 1px solid #1a2332; text-align: left; white-space: nowrap;
+    }
+    table.tat-table th { position: sticky; top: 0; background: #101722; color: var(--muted); font-weight: 600; }
     .toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; user-select: none; }
     .toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
     pre.logbox {
@@ -358,6 +528,7 @@ HTML_PAGE = r"""<!doctype html>
     <span id="pillMode" class="pill info">Mode: -</span>
     <span id="pillHook" class="pill info">Cutscene Hook: -</span>
     <span id="pillCartHook" class="pill info">Store Cart Hook: -</span>
+    <span id="pillTattooHook" class="pill info">Tattoo Hook: -</span>
   </div>
 </header>
 
@@ -520,6 +691,88 @@ HTML_PAGE = r"""<!doctype html>
 
   <!-- TAB 4 -->
   <section id="tabCosmetics" class="tab-pane">
+    <div class="card">
+      <div class="row" style="justify-content:space-between; align-items:flex-start;">
+        <div>
+          <h2 style="margin-bottom:4px;">Tattoo Presets (8 Themes &times; 4 Body Scopes)</h2>
+          <p class="hint" style="margin-bottom:0;">Pre-calibrated dense bodysuit layouts using manifest-verified NBA 2K22 artwork IDs. Auto-backs up saves before applying, injects atomically, and persists locally across restarts.</p>
+        </div>
+        <div style="min-width:240px;">
+          <input id="tattooPresetSearch" type="text" placeholder="Filter theme, motif, or style..." oninput="renderTattooPresets()" />
+        </div>
+      </div>
+      <div class="row" style="justify-content:space-between; margin-top:10px; margin-bottom:6px;">
+        <div id="tattooStylePills" class="pills" style="margin-bottom:0;">
+          <button class="pill-btn active" onclick="setTattooStyle('', this)">All Themes (8)</button>
+          <button class="pill-btn" onclick="setTattooStyle('greyscale', this)">Greyscale (4)</button>
+          <button class="pill-btn" onclick="setTattooStyle('color', this)">Full Color (3)</button>
+          <button class="pill-btn" onclick="setTattooStyle('blackwork', this)">Blackwork (1)</button>
+        </div>
+        <label class="toggle" style="font-size:12px; color:var(--muted);">
+          <input id="chkTattooReplace" type="checkbox" checked />
+          Replace existing (for Upper Body &amp; Sleeves; Full Body always replaces; + Add Legs appends)
+        </label>
+      </div>
+      <div id="tattooStatusBanner" class="banner" style="margin-top:8px;">
+        Tattoo status: loading...
+      </div>
+      <div id="tattooPresetsGrid" class="preset-grid">
+        <div class="stat-box">Loading tattoo presets...</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;">
+          <h2 style="margin:0;">Placed Tattoos <span id="tattooSlotCount" style="color:var(--muted); font-weight:500;">0/100</span></h2>
+          <div class="row" style="margin:0;">
+            <button class="btn sm" onclick="loadTattooSlots()">Reload</button>
+            <button class="btn danger sm" onclick="clearAllTattoos()">Clear All</button>
+          </div>
+        </div>
+        <div class="tat-table-wrap" style="margin-top:10px;">
+          <table class="tat-table">
+            <thead><tr><th>#</th><th>Design</th><th>Zone</th><th>Pos / Scale / Rot</th><th>Action</th></tr></thead>
+            <tbody id="tattooSlotsBody"><tr><td colspan="5" style="color:var(--muted);">Loading placed slots...</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Inject Single Tattoo</h2>
+        <p class="hint">Pick any manifest-verified artwork or enter a raw ID (<code>1..1163</code>). Leave X/Y/Scale blank to use the zone default.</p>
+        <div class="row">
+          <label class="field">Quick-Pick Artwork
+            <select id="tatArtSelect" onchange="onArtPickChange()">
+              <option value="">-- Select NBA 2K22 Artwork --</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <label class="field">Tattoo ID (1..1163) <input id="inTatId" type="number" min="1" max="1163" value="14" /></label>
+          <label class="field">Zone
+            <select id="inTatZone">
+              <option value="0">0 - Left Arm</option>
+              <option value="1">1 - Right Arm</option>
+              <option value="2">2 - Chest</option>
+              <option value="3">3 - Back</option>
+              <option value="6">6 - Head / Neck</option>
+              <option value="4">4 - Left Leg</option>
+              <option value="5">5 - Right Leg</option>
+            </select>
+          </label>
+          <label class="field">Slot (opt) <input id="inTatSlot" type="number" min="0" max="99" placeholder="Auto" /></label>
+        </div>
+        <div class="row">
+          <label class="field">X <input id="inTatX" type="number" step="0.05" min="-1" max="1" placeholder="Auto" /></label>
+          <label class="field">Y <input id="inTatY" type="number" step="0.05" min="-1" max="1" placeholder="Auto" /></label>
+          <label class="field">Scale <input id="inTatScale" type="number" step="0.05" min="0.1" max="5.0" placeholder="Auto" /></label>
+          <label class="field">Rot <input id="inTatRot" type="number" step="5" min="0" max="360" value="0" /></label>
+        </div>
+        <button class="btn primary" onclick="injectSingleTattoo()">Inject Tattoo</button>
+      </div>
+    </div>
+
     <div class="grid">
       <div class="card">
         <h2>Offline Clothing &amp; Shoe Validation Bypass</h2>
@@ -582,6 +835,10 @@ HTML_PAGE = r"""<!doctype html>
 
 <script>
 let catalog = [];
+let tattooPresets = [];
+let tattooScopes = {};
+let tattooZonesMeta = [];
+let tattooStyleFilter = "";
 let editingInputs = new Set();
 
 function val(id) { return document.getElementById(id).value; }
@@ -711,6 +968,24 @@ async function pollState() {
     pCart.textContent = "Store Cart Hook: " + (storeHooksReady ? "Installed" : (alive ? "Restart Game" : "Ready"));
     pCart.className = "pill " + (storeHooksReady ? "ok" : (alive ? "warn" : "info"));
 
+    const tatHooksReady = !!(st.hook_tattoo_provider_ok && st.hook_tattoo_live_ok);
+    const pTat = document.getElementById("pillTattooHook");
+    pTat.textContent = "Tattoo Hook: " + (tatHooksReady ? "Installed" : (alive ? "Restart Game" : "Ready"));
+    pTat.className = "pill " + (tatHooksReady ? "ok" : (alive ? "warn" : "info"));
+
+    const tat = st.tattoos || {};
+    const tatCount = tat.count !== undefined ? tat.count : "-";
+    const tatPreset = tat.active_preset || "None";
+    const tatScope = tat.active_scope ? (" (" + tat.active_scope + ")") : "";
+    const tatBanner = document.getElementById("tattooStatusBanner");
+    if (alive && !tatHooksReady) {
+      tatBanner.textContent = "Restart NBA 2K22 to activate the Live 3D Tattoo Hooks in dinput8.dll. Presets applied now are saved to offline_tattoos.txt for automatic load.";
+    } else if (alive) {
+      tatBanner.textContent = `Live Tattoo Hooks OK • Active: ${tatCount}/100 (${tatPreset}${tatScope}) • GPU RTs: ${tat.rts_ready ? "Active" : "On Spawn"} • Render hits: ${tat.live_hits || 0}. Enter/re-enter Appearance, Practice, or an NBA Game to refresh the 3D model.`;
+    } else {
+      tatBanner.textContent = "Offline Mode Ready — applying a preset updates offline_tattoos.txt & automatically loads all slots on your next NBA 2K22 launch.";
+    }
+
     document.getElementById("chkCutsceneBridge").checked = !!cfg.cutscene_bridge;
     document.getElementById("chkBypassClothes").checked = !!cfg.bypass_validate_clothes;
     document.getElementById("chkFreezeSP").checked = !!cfg.freeze_sp;
@@ -823,7 +1098,168 @@ function renderScenes() {
   `).join("");
 }
 
+async function loadTattooPresets() {
+  try {
+    const r = await fetch("/api/tattoos/presets");
+    const d = await r.json();
+    tattooPresets = d.presets || [];
+    tattooScopes = d.scopes || {};
+    tattooZonesMeta = d.zones || [];
+    const sel = document.getElementById("tatArtSelect");
+    if (sel && sel.options.length <= 1) {
+      (d.catalog || []).forEach(item => {
+        const opt = document.createElement("option");
+        opt.value = String(item.id);
+        opt.textContent = `#${item.id} — ${item.label} (${item.name})`;
+        sel.appendChild(opt);
+      });
+    }
+    renderTattooPresets();
+  } catch (e) {
+    document.getElementById("tattooPresetsGrid").innerHTML = '<div class="stat-box">Failed to load tattoo presets.</div>';
+  }
+}
+
+function setTattooStyle(style, btn) {
+  tattooStyleFilter = style || "";
+  document.querySelectorAll("#tattooStylePills .pill-btn").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  renderTattooPresets();
+}
+
+function renderTattooPresets() {
+  const q = (document.getElementById("tattooPresetSearch").value || "").trim().toLowerCase();
+  const filtered = tattooPresets.filter(p => {
+    if (tattooStyleFilter && (p.style || "").toLowerCase() !== tattooStyleFilter) return false;
+    if (!q) return true;
+    const hay = [p.id, p.name, p.subtitle, p.style, ...(p.highlights || [])].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+  const grid = document.getElementById("tattooPresetsGrid");
+  if (!filtered.length) {
+    grid.innerHTML = '<div class="stat-box">No matching tattoo presets found.</div>';
+    return;
+  }
+  grid.innerHTML = filtered.map(p => {
+    const sc = p.scopes || {};
+    const hl = (p.highlights || []).slice(0, 4).map(h => `<li>${h}</li>`).join("");
+    return `
+      <div class="preset-card" style="border-top: 3px solid ${p.accent || '#f97316'};">
+        <div class="preset-title-row">
+          <h3>${p.name}</h3>
+          <span class="preset-style-tag">${p.style}</span>
+        </div>
+        <div class="scene-meta">${p.subtitle}</div>
+        <ul class="preset-highlights">${hl}</ul>
+        <div class="scope-row">
+          <button class="btn primary sm" onclick="applyTattooPreset('${p.id}','upper_body')">Upper Body (${sc.upper_body || 65})</button>
+          <button class="btn secondary sm" onclick="applyTattooPreset('${p.id}','full_body')">Full Body (${sc.full_body || 95})</button>
+          <button class="btn sm" onclick="applyTattooPreset('${p.id}','sleeves_only')">Sleeves (${sc.sleeves_only || 30})</button>
+          <button class="btn good sm" onclick="applyTattooPreset('${p.id}','legs_addon')">+ Add Legs (${sc.legs_addon || 30})</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function applyTattooPreset(presetId, scope) {
+  const chkReplace = document.getElementById("chkTattooReplace").checked;
+  const replace = (scope === "full_body") ? true : (scope === "legs_addon" ? false : chkReplace);
+  showToast(`Applying ${presetId} (${scope})...`);
+  try {
+    const r = await fetch("/api/tattoos/presets/apply", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ preset_id: presetId, scope: scope, replace: replace, backup: true })
+    });
+    const d = await r.json();
+    showToast(d.ok ? (d.message || "Tattoo pack applied") : ("Error: " + (d.error || "apply failed")));
+    setTimeout(() => { pollState(); loadTattooSlots(); }, 350);
+  } catch (e) {
+    showToast("Apply failed: " + e);
+  }
+}
+
+async function clearAllTattoos() {
+  try {
+    const r = await fetch("/api/tattoos/clear", { method: "POST", headers: {"Content-Type": "application/json"}, body: "{}" });
+    const d = await r.json();
+    showToast(d.ok ? (d.message || "Cleared all tattoos") : ("Error: " + d.error));
+    setTimeout(() => { pollState(); loadTattooSlots(); }, 350);
+  } catch (e) {
+    showToast("Clear failed: " + e);
+  }
+}
+
+function onArtPickChange() {
+  const v = document.getElementById("tatArtSelect").value;
+  if (v) document.getElementById("inTatId").value = v;
+}
+
+async function injectSingleTattoo() {
+  const tid = parseInt(val("inTatId"), 10);
+  const zid = parseInt(val("inTatZone"), 10);
+  if (!tid || Number.isNaN(tid)) { showToast("Enter a valid Tattoo ID (1..1163)"); return; }
+  const payload = { tattoo_id: tid, zone: zid, rotation: parseFloat(val("inTatRot") || "0") || 0 };
+  if (val("inTatX") !== "") payload.x = parseFloat(val("inTatX"));
+  if (val("inTatY") !== "") payload.y = parseFloat(val("inTatY"));
+  if (val("inTatScale") !== "") payload.scale = parseFloat(val("inTatScale"));
+  if (val("inTatSlot") !== "") payload.slot = parseInt(val("inTatSlot"), 10);
+  try {
+    const r = await fetch("/api/tattoos/inject", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    showToast(d.ok ? (d.message || "Tattoo injected") : ("Error: " + d.error));
+    setTimeout(() => { pollState(); loadTattooSlots(); }, 350);
+  } catch (e) {
+    showToast("Inject failed: " + e);
+  }
+}
+
+async function removeTattooSlot(slotIdx) {
+  try {
+    const r = await fetch("/api/tattoos/remove", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ slot: slotIdx })
+    });
+    const d = await r.json();
+    showToast(d.ok ? (d.message || "Tattoo removed") : ("Error: " + d.error));
+    setTimeout(() => { pollState(); loadTattooSlots(); }, 350);
+  } catch (e) {
+    showToast("Remove failed: " + e);
+  }
+}
+
+async function loadTattooSlots() {
+  try {
+    const r = await fetch("/api/tattoos/slots");
+    const d = await r.json();
+    const slots = d.slots || [];
+    document.getElementById("tattooSlotCount").textContent = `${d.count || 0}/${d.max_slots || 100}`;
+    const body = document.getElementById("tattooSlotsBody");
+    if (!slots.length) {
+      body.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No tattoos placed yet (0/100).</td></tr>';
+      return;
+    }
+    body.innerHTML = slots.map(s => `
+      <tr>
+        <td>${s.slot}</td>
+        <td><strong>#${s.id}</strong> ${s.label || s.name || ""}</td>
+        <td><code>${s.zone_name || s.zone}</code></td>
+        <td>(${Number(s.x).toFixed(2)}, ${Number(s.y).toFixed(2)}) s=${Number(s.sx).toFixed(2)} r=${Math.round(Number(s.rot))}&deg;</td>
+        <td><button class="btn danger sm" onclick="removeTattooSlot(${s.slot})">Remove</button></td>
+      </tr>
+    `).join("");
+  } catch (e) {}
+}
+
 loadScenes();
+loadTattooPresets();
+loadTattooSlots();
 pollState();
 refreshLog();
 setInterval(pollState, 1200);
@@ -837,6 +1273,19 @@ setInterval(refreshLog, 3000);
 class StudioHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         return
+
+    def _bridge_dir(self) -> Path:
+        return Path(getattr(self.server, "bridge_dir", BRIDGE_DIR))
+
+    def _read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        body = self.rfile.read(length)
+        payload = json.loads(body.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("JSON body must be an object")
+        return payload
 
     def _send_json(self, code: int, obj: Any) -> None:
         raw = json.dumps(obj).encode("utf-8")
@@ -855,7 +1304,10 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
-        path = self.path.split("?", 1)[0]
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        bdir = self._bridge_dir()
         if path == "/":
             self._send_text(HTTPStatus.OK, "text/html", HTML_PAGE)
             return
@@ -875,23 +1327,112 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/api/log":
             self._send_text(HTTPStatus.OK, "text/plain", read_log_tail(80))
             return
+        if path == "/api/tattoos/presets":
+            style = (query.get("style", [""])[0] or "").strip()
+            search = (query.get("search", [""])[0] or "").strip().lower()
+            presets = tp.list_tattoo_presets(style=style or None)
+            if search:
+                presets = [
+                    p
+                    for p in presets
+                    if search
+                    in " ".join([
+                        str(p.get("id", "")),
+                        str(p.get("name", "")),
+                        str(p.get("subtitle", "")),
+                        str(p.get("style", "")),
+                        *p.get("highlights", ()),
+                    ]).lower()
+                ]
+            zones_meta = [
+                {
+                    "id": zid,
+                    "name": zname,
+                    "defaults": {
+                        "x": tp.ZONE_DEFAULTS[zid][0],
+                        "y": tp.ZONE_DEFAULTS[zid][1],
+                        "scale": tp.ZONE_DEFAULTS[zid][2],
+                    },
+                }
+                for zid, zname in tp.ZONE_NAMES.items()
+            ]
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "presets": presets,
+                    "scopes": tp.TATTOO_PRESET_SCOPES,
+                    "catalog": tp.list_art_catalog(),
+                    "zones": zones_meta,
+                },
+            )
+            return
+        if path == "/api/tattoos/slots":
+            slots_path = bdir / "tattoos_slots.json"
+            persist_path = bdir / "offline_tattoos.txt"
+            data = read_json_safe(slots_path)
+            use_json = isinstance(data, dict) and isinstance(data.get("slots"), list)
+            if use_json and persist_path.exists():
+                try:
+                    if persist_path.stat().st_mtime > slots_path.stat().st_mtime:
+                        use_json = False
+                except OSError:
+                    pass
+            if use_json:
+                raw_slots = data["slots"]
+                enriched = [enrich_tattoo_slot_row(s, idx=i) for i, s in enumerate(raw_slots)]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "count": len(enriched),
+                        "max_slots": int(data.get("max_slots", tp.MAX_TATTOO_SLOTS)),
+                        "active_preset": str(data.get("active_preset", "")),
+                        "active_scope": str(data.get("active_scope", "")),
+                        "rts_ready": bool(data.get("rts_ready", False)),
+                        "slots": enriched,
+                    },
+                )
+            else:
+                preset, scope, raw_slots = parse_offline_tattoos_file(persist_path)
+                enriched = [enrich_tattoo_slot_row(s, idx=i) for i, s in enumerate(raw_slots)]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "count": len(enriched),
+                        "max_slots": tp.MAX_TATTOO_SLOTS,
+                        "active_preset": preset,
+                        "active_scope": scope,
+                        "rts_ready": False,
+                        "slots": enriched,
+                    },
+                )
+            return
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _queue_cmd_with_bdir(self, bdir: Path, payload: dict[str, Any]) -> int:
+        with _CMD_LOCK:
+            seq = next_cmd_seq()
+            cmd = dict(payload)
+            cmd["seq"] = seq
+            write_json_atomic(bdir / "cmd.json", cmd)
+            return seq
 
     def do_POST(self) -> None:
         path = self.path.split("?", 1)[0]
+        bdir = self._bridge_dir()
         if path == "/api/command":
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = self.rfile.read(length) if length > 0 else b"{}"
-                payload = json.loads(body.decode("utf-8"))
-                if not isinstance(payload, dict) or "action" not in payload:
+                payload = self._read_json_body()
+                if "action" not in payload:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "missing action"})
                     return
                 with _CMD_LOCK:
                     seq = next_cmd_seq()
                     cmd = dict(payload)
                     cmd["seq"] = seq
-                    write_json_atomic(CMD_PATH, cmd)
+                    write_json_atomic(bdir / "cmd.json", cmd)
                     st = collect_state()
                     apply_offline_cfg_if_needed(payload, bool(st.get("bridge_alive")))
                 msg = (
@@ -903,21 +1444,201 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
             return
 
+        if path == "/api/tattoos/presets/apply":
+            try:
+                payload = self._read_json_body()
+                preset_id = str(payload.get("preset_id", "")).strip()
+                scope = str(payload.get("scope", "upper_body")).strip()
+                do_backup = bool(payload.get("backup", True))
+                backup_ok, backup_msg = (run_save_backup() if do_backup else (True, "skipped"))
+
+                preset = tp.get_tattoo_preset(preset_id, scope=scope)
+                resolved_scope = preset["scope"]
+                if resolved_scope == "full_body":
+                    replace = True
+                elif "replace" in payload:
+                    replace = bool(payload["replace"])
+                else:
+                    replace = bool(preset["default_replace"])
+
+                pack_text = tp.format_tattoo_pack_file(
+                    preset["tattoos"],
+                    preset["id"],
+                    scope=resolved_scope,
+                    replace=replace,
+                )
+                write_text_atomic(bdir / "tattoo_pack_cmd.txt", pack_text)
+
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive:
+                    seq = self._queue_cmd_with_bdir(
+                        bdir,
+                        {
+                            "action": "tattoo_apply_pack",
+                            "preset": preset["id"],
+                            "scope": resolved_scope,
+                            "replace": 1 if replace else 0,
+                        },
+                    )
+                    msg = f"Applied {preset['name']} ({preset['scope_label']}, {preset['slot_count']} slots) to live bridge (seq={seq})"
+                else:
+                    persist_path = bdir / "offline_tattoos.txt"
+                    if replace:
+                        merged = list(preset["tattoos"])
+                    else:
+                        _, _, existing = parse_offline_tattoos_file(persist_path)
+                        if len(existing) + len(preset["tattoos"]) > tp.MAX_TATTOO_SLOTS:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {
+                                    "ok": False,
+                                    "error": f"Not enough free slots (have {len(existing)}, adding {len(preset['tattoos'])}, max {tp.MAX_TATTOO_SLOTS})",
+                                },
+                            )
+                            return
+                        merged = existing + list(preset["tattoos"])
+                    write_offline_tattoos_and_slots(bdir, merged, preset["id"], resolved_scope)
+                    msg = f"Saved {preset['name']} ({preset['scope_label']}, {len(merged)}/100 slots) to offline_tattoos.txt"
+
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "preset_id": preset["id"],
+                        "scope": resolved_scope,
+                        "slots_applied": preset["slot_count"],
+                        "replace": replace,
+                        "bridge_alive": bridge_alive,
+                        "backup_ok": backup_ok,
+                        "backup_message": backup_msg,
+                        "message": msg,
+                    },
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/tattoos/clear":
+            try:
+                _ = self._read_json_body()
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "tattoo_clear"})
+                    msg = f"Queued tattoo_clear (seq={seq})"
+                else:
+                    write_offline_tattoos_and_slots(bdir, [], "", "")
+                    msg = "Cleared all tattoos in offline_tattoos.txt"
+                self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/tattoos/inject":
+            try:
+                payload = self._read_json_body()
+                tid = int(payload.get("tattoo_id", 0))
+                if not (1 <= tid <= tp.TATTOO_MAX_ID):
+                    raise ValueError(f"tattoo_id must be 1..{tp.TATTOO_MAX_ID}")
+                zid = tp.resolve_tattoo_zone(payload.get("zone", 0))
+                def_x, def_y, def_scale = tp.ZONE_DEFAULTS[zid]
+                x = float(payload.get("x", def_x))
+                y = float(payload.get("y", def_y))
+                scale = float(payload.get("scale", def_scale))
+                rot = float(payload.get("rotation", 0.0)) % 360.0
+                if not (math.isfinite(x) and -1.0 <= x <= 1.0):
+                    raise ValueError("x must be within [-1.0, 1.0]")
+                if not (math.isfinite(y) and -1.0 <= y <= 1.0):
+                    raise ValueError("y must be within [-1.0, 1.0]")
+                if not (math.isfinite(scale) and tp.MIN_SCALE <= scale <= tp.MAX_SCALE):
+                    raise ValueError(f"scale must be within [{tp.MIN_SCALE}, {tp.MAX_SCALE}]")
+                slot_idx = int(payload.get("slot", -1))
+
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive:
+                    seq = self._queue_cmd_with_bdir(
+                        bdir,
+                        {
+                            "action": "tattoo_inject",
+                            "zone": zid,
+                            "tattoo_id": tid,
+                            "x": x,
+                            "y": y,
+                            "scale": scale,
+                            "rotation": rot,
+                            "slot": slot_idx,
+                        },
+                    )
+                    msg = f"Queued tattoo #{tid} in {tp.ZONE_NAMES[zid]} (seq={seq})"
+                else:
+                    persist_path = bdir / "offline_tattoos.txt"
+                    preset, scope, existing = parse_offline_tattoos_file(persist_path)
+                    entry = {
+                        "zone": zid,
+                        "id": tid,
+                        "x": x,
+                        "y": y,
+                        "sx": scale,
+                        "sy": scale,
+                        "rot": rot,
+                    }
+                    if 0 <= slot_idx < len(existing):
+                        existing[slot_idx] = entry
+                        target_slot = slot_idx
+                    else:
+                        if len(existing) >= tp.MAX_TATTOO_SLOTS:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "All 100 tattoo slots are full"})
+                            return
+                        target_slot = len(existing)
+                        existing.append(entry)
+                    write_offline_tattoos_and_slots(bdir, existing, preset, scope)
+                    msg = f"Saved tattoo #{tid} in {tp.ZONE_NAMES[zid]} at offline slot {target_slot}"
+                self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/tattoos/remove":
+            try:
+                payload = self._read_json_body()
+                if "slot" not in payload:
+                    raise ValueError("Missing slot index")
+                slot_idx = int(payload["slot"])
+                if slot_idx < 0 or slot_idx >= tp.MAX_TATTOO_SLOTS:
+                    raise ValueError(f"slot must be 0..{tp.MAX_TATTOO_SLOTS - 1}")
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "tattoo_remove", "slot": slot_idx})
+                    msg = f"Queued removal of slot {slot_idx} (seq={seq})"
+                else:
+                    persist_path = bdir / "offline_tattoos.txt"
+                    preset, scope, existing = parse_offline_tattoos_file(persist_path)
+                    if slot_idx >= len(existing):
+                        raise ValueError(f"Invalid slot {slot_idx} (active count={len(existing)})")
+                    existing.pop(slot_idx)
+                    write_offline_tattoos_and_slots(bdir, existing, preset, scope)
+                    msg = f"Removed offline tattoo slot {slot_idx}"
+                self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
         if path == "/api/backup":
             if not BACKUP_SCRIPT.exists():
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "backup_saves.sh not found"})
                 return
             try:
-                proc = subprocess.run(
-                    ["/bin/bash", str(BACKUP_SCRIPT)],
-                    cwd=str(WORKSPACE),
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                ok = proc.returncode == 0
-                out = (proc.stdout or proc.stderr or "").strip()
-                self._send_json(HTTPStatus.OK if ok else HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": ok, "output": out, "error": proc.stderr.strip()})
+                ok, out = run_save_backup()
+                self._send_json(HTTPStatus.OK if ok else HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": ok, "output": out, "error": "" if ok else out})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
             return

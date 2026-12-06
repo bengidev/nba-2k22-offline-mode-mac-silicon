@@ -27,6 +27,14 @@ verify: $(OUT)
 	$(OBJDUMP) -d "$(OUTQ)" | grep -A 35 "Hook_ClearAllAnimOwned"
 	@echo "=== Disassembly of Hook_ResetUserInventoryVector ==="
 	$(OBJDUMP) -d "$(OUTQ)" | grep -A 35 "Hook_ResetUserInventoryVector"
+	@echo "=== Disassembly of Hook_GetArenaNetMode ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 45 "Hook_GetArenaNetMode"
+	@echo "=== Disassembly of Hook_TkWorld_ActivateMenu ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 60 "Hook_TkWorld_ActivateMenu"
+	@echo "=== Disassembly of Hook_PreludeLanding_GoToPractice ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 45 "Hook_PreludeLanding_GoToPractice"
+	@echo "=== Disassembly of Hook_Story_GoToPractice ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 45 "Hook_Story_GoToPractice"
 
 clean:
 	rm -f "$(OUTQ)"

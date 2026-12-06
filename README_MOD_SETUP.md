@@ -7,6 +7,8 @@ This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack 
 3. **Cosmetics, Shoes, Accessories & Tattoos** — Runtime bypass of `ValidateClothes` (`0x140be4750`), CRC injection into `CAREERMODE_PURCHASED_DATA`, plus `mods/` asset loading and `Player Editor+` (`F8`).
 4. **Shared Bottle Isolation (`Windows 10 Bottle`)** — DLL overrides apply strictly under `[Software\Wine\AppDefaults\NBA2K22.exe\DllOverrides]`, and the per-session graphics backend flag (`dxmt` / `dxvk` / `d3dmetal`) leaves global bottle settings untouched.
 5. **Offline VC Store & Cart Purchase Bypass** — Hooks `CartUpdateState` (`0x1413ecf40`), `ClearAllAnimOwned` (`0x141178330`), and `ResetUserInventoryVector` (`0x1405a0a90`) for offline VC Cart checkouts (Animations/Jump Shots/Post Fades, Boosts, Attributes, and Clothing/Shoes/Accessories/Tattoos) with local persistence in `NBA 2K22/nba2k22_bridge/offline_animations.txt` and `NBA 2K22/nba2k22_bridge/offline_inventory.txt` across menu resets and restarts.
+6. **Live 3D Tattoo Preset Pack & Studio** — Hooks `DefaultProvider` (`GetRT` / `GetNextTattoo`) and `Compositor_UseLiveSlots` (`0x140354560`) with native GPU render-target allocation (`CreateTattooRTs`) and `USERDATA_MYPLAYER` mirror persistence (`NBA 2K22/nba2k22_bridge/offline_tattoos.txt`) so full tattoo packs apply live in 3D via the Web Studio **Tattoo Studio** tab without online Tattoo Parlor servers.
+7. **Offline Practice 96% Stall Fix & `TK_WORLD` Diagnostics** — Hooks `GetArenaNetMode` (`0x14167af00`), `TkWorld_ActivateMenu` (`0x1417020f0`), `PreludeLanding_GoToPractice` (`0x1405c17c0`), and `Story_GoToPractice` (`0x140a4ac90` / vtable slot `0x142581cd8`) to force offline arena mode and lock `TEAM_PRACTICE_FACILITY` (`arena_id = 8`) routing on Practice transitions, with live `tkworld` gate telemetry written to `state.json` and `bridge.log`.
 
 ---
 
@@ -21,7 +23,7 @@ This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack 
 ./scripts/launch_nba2k22.sh --backend d3dmetal
 ```
 
-Open **http://127.0.0.1:22022** in your macOS browser to manage SP, VC, Badge Points, the Cutscene Bridge, `IsPreludeOver`, the 3,707-Scene StoryScene Browser, `ValidateClothes`, and the Offline VC Store / Cart Purchase Bypass toggle in real time.
+Open **http://127.0.0.1:22022** in your macOS browser to manage SP, VC, Badge Points, the Cutscene Bridge, `IsPreludeOver`, the 3,707-Scene StoryScene Browser, the **Tattoo Studio** preset packs, `ValidateClothes`, and the Offline VC Store / Cart Purchase Bypass toggle in real time.
 
 ---
 

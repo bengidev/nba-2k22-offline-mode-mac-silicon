@@ -24,6 +24,10 @@ static char g_state_path[MAX_PATH * 2] = {0};
 static char g_state_tmp_path[MAX_PATH * 2] = {0};
 static char g_inv_path[MAX_PATH * 2] = {0};
 static char g_anim_inv_path[MAX_PATH * 2] = {0};
+static char g_tattoo_persist_path[MAX_PATH * 2] = {0};
+static char g_tattoo_pack_cmd_path[MAX_PATH * 2] = {0};
+static char g_tattoo_slots_path[MAX_PATH * 2] = {0};
+static char g_tattoo_slots_tmp_path[MAX_PATH * 2] = {0};
 
 static int g_hook_gamemode_ok = 0;
 static int g_sig_validate_clothes_ok = 0;
@@ -31,6 +35,12 @@ static int g_validate_clothes_bypassed = 0;
 static int g_hook_cart_ok = 0;
 static int g_hook_anim_sync_ok = 0;
 static int g_hook_inv_reset_ok = 0;
+static int g_hook_tattoo_provider_ok = 0;
+static int g_hook_tattoo_live_ok = 0;
+static int g_hook_netmode_ok = 0;
+static int g_hook_tkworld_activate_ok = 0;
+static int g_hook_prelude_practice_ok = 0;
+static int g_hook_story_practice_ok = 0;
 static int g_looyh_dinput8_chained = 0;
 static int g_looyh_d3d11_present = 0;
 static int g_nba2k_hook_loaded = 0;
@@ -46,7 +56,8 @@ static BridgeConfig g_cfg = {
     .freeze_vc = 0,
     .freeze_vc_val = 9999999LL,
     .auto_max_badges = 0,
-    .offline_store_purchase = 1
+    .offline_store_purchase = 1,
+    .offline_practice_fix = 1
 };
 
 /* Lock-free counters updated in Hook_GameMode_GetMode & Hook_CartUpdateState */
@@ -60,6 +71,14 @@ static volatile LONG64 g_offline_purchases_ok = 0;
 static volatile LONG64 g_offline_items_granted = 0;
 static volatile LONG64 g_last_purchase_vc = 0;
 
+/* TK_WORLD & Offline Practice hook counters and transient routing state */
+static volatile LONG64 g_tkworld_netmode_forced_offline = 0;
+static volatile LONG64 g_practice_routes_fixed = 0;
+static volatile LONG g_practice_req_pending = 0;
+static volatile LONG64 g_practice_req_tick = 0;
+static volatile LONG g_netmode_logged_mask = 0;
+static volatile LONG g_netmode_logged_other = 0;
+
 #define MAX_SAVED_STORE_CRCS 2048
 #define MAX_SAVED_ANIM_CRCS  2048
 static uint32_t g_saved_store_crcs[MAX_SAVED_STORE_CRCS];
@@ -70,6 +89,58 @@ static volatile LONG g_saved_inv_bits_applied = 0;
 static volatile LONG g_saved_inv_vec_applied = 0;
 static CRITICAL_SECTION g_inv_cs;
 static int g_inv_cs_init = 0;
+
+/* Live 3D tattoo compositor state & persistence */
+typedef struct TattooSlotRaw {
+    uint64_t next;       /* +0x00: linked-list next pointer (0 in flat array) */
+    uint64_t reserved08; /* +0x08 */
+    uint8_t  pos_x;      /* +0x10 */
+    uint8_t  pos_y;      /* +0x11 */
+    uint8_t  scale_x;    /* +0x12 */
+    uint8_t  scale_y;    /* +0x13 */
+    uint32_t rot_zone;   /* +0x14: byte0=rot_u8, bits 24..27=zone(0..6), bits 28..31=style(0) */
+    uint32_t id_flags;   /* +0x18: bits 0..10=tattoo_id (1..1163, 0=empty) */
+    uint32_t pad1c;      /* +0x1c */
+} TattooSlotRaw;
+_Static_assert(sizeof(TattooSlotRaw) == TATTOO_SLOT_STRIDE, "TattooSlotRaw size mismatch");
+
+typedef struct TattooSlotSpec {
+    int   zone;
+    int   id;
+    float x;
+    float y;
+    float sx;
+    float sy;
+    float rot;
+} TattooSlotSpec;
+
+typedef void (*FnTattooClear)(void *slot);
+typedef void (*FnTattooGetPos)(const void *slot, float *x, float *y);
+typedef void (*FnTattooGetRotDeg)(const void *slot, float *deg);
+typedef void (*FnTattooGetScale)(const void *slot, float *sx, float *sy);
+typedef void (*FnTattooSetPos)(void *slot, float x, float y);
+typedef void (*FnTattooSetRotDeg)(void *slot, float deg);
+typedef void (*FnTattooSetScale)(void *slot, float sx, float sy);
+typedef void (*FnCreateTattooRTs)(void *userdata_override);
+typedef void (*FnMarkUserDataDirty)(void *userdata, int dirty);
+typedef uint32_t (*FnCompGetFlags)(void *comp);
+typedef const void* (*FnProviderGetNext)(void *self, void *player_ri, const void *prev);
+
+static TattooSlotRaw g_live_tattoo_nodes[TATTOO_MAX_SLOTS];
+static volatile LONG g_live_tattoo_count = 0;
+static volatile LONG g_live_tattoo_part_mask = 0;
+static TattooSlotSpec g_saved_tattoos[TATTOO_MAX_SLOTS];
+static int g_saved_tattoo_count = 0;
+static char g_active_preset[64] = "";
+static char g_active_scope[32] = "";
+static volatile LONG g_saved_tattoos_applied = 0;
+static void *g_custom_provider_vt[18];
+static void *g_tattoo_rts[4] = { NULL, NULL, NULL, NULL };
+static volatile LONG g_tattoo_rts_ready = 0;
+static volatile LONG g_tattoo_rts_attempted = 0;
+static volatile LONG64 g_tattoo_live_hits = 0;
+static CRITICAL_SECTION g_tat_cs;
+static int g_tat_cs_init = 0;
 
 /* Logging helper */
 static void BridgeLog(const char *fmt, ...) {
@@ -156,6 +227,20 @@ static int SafeReadU64(uintptr_t addr, uint64_t *out) {
 static int SafeReadU32(uintptr_t addr, uint32_t *out) {
     if (!IsReadablePtr(addr, sizeof(uint32_t))) return 0;
     *out = *(const volatile uint32_t*)addr;
+    return 1;
+}
+
+static int SafeReadI32(uintptr_t addr, int32_t *out) {
+    uint32_t tmp = 0;
+    if (!SafeReadU32(addr, &tmp)) return 0;
+    *out = (int32_t)tmp;
+    return 1;
+}
+
+static int SafeReadFloat(uintptr_t addr, float *out) {
+    uint32_t tmp = 0;
+    if (!SafeReadU32(addr, &tmp)) return 0;
+    memcpy(out, &tmp, sizeof(float));
     return 1;
 }
 
@@ -741,7 +826,7 @@ static int VerifySignature(const char *name, uintptr_t addr, const uint8_t *sig,
         return 0;
     }
     if (memcmp((const void*)addr, sig, len) != 0) {
-        BridgeLog("ERROR: %s (0x%llx) signature mismatch — refusing Cart hook",
+        BridgeLog("ERROR: %s (0x%llx) signature mismatch — refusing hook",
                   name, (unsigned long long)addr);
         return 0;
     }
@@ -882,6 +967,622 @@ static int InstallInvResetHook(void) {
     return 1;
 }
 
+/* Live 3D Tattoo Hooks, Linked-List Mirror & Persistence */
+static void SanitizeToken(const char *src, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    size_t i = 0;
+    while (src[i] != '\0' && i + 1 < dst_sz) {
+        unsigned char c = (unsigned char)src[i];
+        if (isalnum(c) || c == '_' || c == '-') {
+            dst[i] = (char)c;
+            i++;
+        } else {
+            break;
+        }
+    }
+    dst[i] = '\0';
+}
+
+static int IsMyPlayerUserDataReady(void) {
+    uint32_t active_flag = 0;
+    if (!SafeReadU32(ADDR_MYPLAYER_ACTIVE_FLAG, &active_flag)) return 0;
+    if ((int32_t)active_flag == -1) return 0;
+    if (!IsWritablePtr(ADDR_USERDATA_MYPLAYER + OFF_UD_SKINDATA_1 + OFF_SKINDATA_TATTOO_HEAD, sizeof(uint64_t))) return 0;
+    if (!IsWritablePtr(ADDR_USERDATA_MYPLAYER + OFF_UD_SKINDATA_2 + OFF_SKINDATA_TATTOO_HEAD, sizeof(uint64_t))) return 0;
+    if (!IsWritablePtr(ADDR_USERDATA_MYPLAYER + OFF_UD_TATTOO_SLOTS, TATTOO_MAX_SLOTS * TATTOO_SLOT_STRIDE)) return 0;
+    return 1;
+}
+
+static int IsMyPlayerRenderInfo(const void *player_ri) {
+    uintptr_t ri_addr = (uintptr_t)player_ri;
+    if (!ri_addr || !IsReadablePtr(ri_addr + OFF_PLAYER_RI_SKINDATA, sizeof(uint64_t))) {
+        return 0;
+    }
+    uint64_t skin = *(const volatile uint64_t*)(ri_addr + OFF_PLAYER_RI_SKINDATA);
+    if (!skin || !IsReadablePtr((uintptr_t)skin + OFF_SKINDATA_TATTOO_HEAD, sizeof(uint64_t))) {
+        return 0;
+    }
+    uint64_t head = *(const volatile uint64_t*)((uintptr_t)skin + OFF_SKINDATA_TATTOO_HEAD);
+    return (head == (uint64_t)(uintptr_t)&g_live_tattoo_nodes[0]);
+}
+
+static void EnsureTattooRTsOnRenderThread(void) {
+    if (InterlockedCompareExchange(&g_tattoo_rts_ready, 0, 0) != 0) return;
+    if (InterlockedCompareExchange(&g_tattoo_rts_attempted, 0, 0) != 0) return;
+    if (!g_tat_cs_init) return;
+
+    EnterCriticalSection(&g_tat_cs);
+    if (g_tattoo_rts_ready == 0 && g_tattoo_rts_attempted == 0) {
+        uint32_t parlor_active = 0;
+        if (SafeReadU32(ADDR_PARLOR_ACTIVE_FLAG, &parlor_active) && parlor_active == 0U) {
+            g_tattoo_rts_attempted = 1;
+            uint64_t prev_provider = 0;
+            SafeReadU64(ADDR_GLOBAL_TATTOO_PROVIDER, &prev_provider);
+
+            ((FnCreateTattooRTs)ADDR_CREATE_TATTOO_RTS)(NULL);
+
+            uint64_t rt0 = 0, rt1 = 0, rt2 = 0, rt3 = 0;
+            SafeReadU64(ADDR_PARLOR_RT_HEADNECK, &rt0);
+            SafeReadU64(ADDR_PARLOR_RT_ARMS,     &rt1);
+            SafeReadU64(ADDR_PARLOR_RT_CHEST,    &rt2);
+            SafeReadU64(ADDR_PARLOR_RT_LEGS,     &rt3);
+
+            g_tattoo_rts[0] = (void*)(uintptr_t)rt0;
+            g_tattoo_rts[1] = (void*)(uintptr_t)rt1;
+            g_tattoo_rts[2] = (void*)(uintptr_t)rt2;
+            g_tattoo_rts[3] = (void*)(uintptr_t)rt3;
+
+            if (IsWritablePtr(ADDR_PARLOR_RT_HEADNECK, sizeof(uint64_t))) *(volatile uint64_t*)ADDR_PARLOR_RT_HEADNECK = 0;
+            if (IsWritablePtr(ADDR_PARLOR_RT_ARMS, sizeof(uint64_t)))     *(volatile uint64_t*)ADDR_PARLOR_RT_ARMS = 0;
+            if (IsWritablePtr(ADDR_PARLOR_RT_CHEST, sizeof(uint64_t)))    *(volatile uint64_t*)ADDR_PARLOR_RT_CHEST = 0;
+            if (IsWritablePtr(ADDR_PARLOR_RT_LEGS, sizeof(uint64_t)))     *(volatile uint64_t*)ADDR_PARLOR_RT_LEGS = 0;
+            SafeWriteU32(ADDR_PARLOR_ACTIVE_FLAG, 0U);
+            if (IsWritablePtr(ADDR_PARLOR_USERDATA_OVERRIDE, sizeof(uint64_t))) {
+                *(volatile uint64_t*)ADDR_PARLOR_USERDATA_OVERRIDE = 0;
+            }
+            if (prev_provider != 0 && IsWritablePtr(ADDR_GLOBAL_TATTOO_PROVIDER, sizeof(uint64_t))) {
+                *(volatile uint64_t*)ADDR_GLOBAL_TATTOO_PROVIDER = prev_provider;
+            }
+
+            if (rt0 && rt1 && rt2 && rt3) {
+                InterlockedExchange(&g_tattoo_rts_ready, 1);
+                BridgeLog("OK: Allocated 4 native live tattoo GPU render targets (%p, %p, %p, %p)",
+                          g_tattoo_rts[0], g_tattoo_rts[1], g_tattoo_rts[2], g_tattoo_rts[3]);
+            } else {
+                BridgeLog("WARN: CreateTattooRTs returned incomplete RTs (%p, %p, %p, %p)",
+                          g_tattoo_rts[0], g_tattoo_rts[1], g_tattoo_rts[2], g_tattoo_rts[3]);
+            }
+        }
+    }
+    LeaveCriticalSection(&g_tat_cs);
+}
+
+__attribute__((noinline))
+static void* Hook_Provider_GetRT(void *self, void *player_ri, int part_idx) {
+    (void)self;
+    if (part_idx < 0 || part_idx > 3) return NULL;
+    if (InterlockedCompareExchange(&g_live_tattoo_count, 0, 0) <= 0) return NULL;
+    if ((InterlockedCompareExchange(&g_live_tattoo_part_mask, 0, 0) & (1L << part_idx)) == 0) return NULL;
+    if (!IsMyPlayerRenderInfo(player_ri)) return NULL;
+
+    EnsureTattooRTsOnRenderThread();
+    if (InterlockedCompareExchange(&g_tattoo_rts_ready, 0, 0) == 0) return NULL;
+
+    InterlockedIncrement64(&g_tattoo_live_hits);
+    return g_tattoo_rts[part_idx];
+}
+
+__attribute__((noinline))
+static const void* Hook_Provider_GetNextTattoo(void *self, void *player_ri, const void *prev) {
+    if (prev != NULL) {
+        uintptr_t p = (uintptr_t)prev;
+        uintptr_t base = (uintptr_t)&g_live_tattoo_nodes[0];
+        uintptr_t end = base + (size_t)TATTOO_MAX_SLOTS * sizeof(TattooSlotRaw);
+        if (p >= base && p < end) {
+            return (const void*)(uintptr_t)((const TattooSlotRaw*)prev)->next;
+        }
+        return ((FnProviderGetNext)ADDR_DEFAULT_PROVIDER_VT80)(self, player_ri, prev);
+    }
+
+    if (IsMyPlayerRenderInfo(player_ri)) {
+        if (InterlockedCompareExchange(&g_live_tattoo_count, 0, 0) > 0 &&
+            (g_live_tattoo_nodes[0].id_flags & 0x7FFU) != 0U) {
+            return &g_live_tattoo_nodes[0];
+        }
+        return NULL;
+    }
+
+    return ((FnProviderGetNext)ADDR_DEFAULT_PROVIDER_VT80)(self, player_ri, NULL);
+}
+
+__attribute__((noinline))
+static int Hook_Compositor_UseLiveSlots(void *comp) {
+    if (!comp || !IsReadablePtr((uintptr_t)comp, sizeof(uint64_t))) return 0;
+    uintptr_t vt = *(const volatile uintptr_t*)comp;
+    if (IsReadablePtr(vt + 0x170U, sizeof(uint64_t))) {
+        FnCompGetFlags get_flags = *(const FnCompGetFlags*)(vt + 0x170U);
+        if (get_flags && ((get_flags(comp) >> 14) & 1U)) {
+            return 1;
+        }
+    }
+    if (InterlockedCompareExchange(&g_live_tattoo_count, 0, 0) <= 0) {
+        return 0;
+    }
+
+    int part_idx = -1;
+    int32_t slot_count = 0;
+    const void *ri = NULL;
+    if (vt == (uintptr_t)VTABLE_COMP_HEADNECK) {
+        part_idx = 0;
+        if (IsReadablePtr((uintptr_t)comp + 0x350U, sizeof(int32_t))) {
+            slot_count = *(const volatile int32_t*)((uintptr_t)comp + 0x350U);
+        }
+        if (IsReadablePtr((uintptr_t)comp + 0xfd8U, sizeof(uint64_t))) {
+            ri = *(const void * const volatile *)((uintptr_t)comp + 0xfd8U);
+        }
+    } else if (vt == (uintptr_t)VTABLE_COMP_ARMS ||
+               vt == (uintptr_t)VTABLE_COMP_CHEST ||
+               vt == (uintptr_t)VTABLE_COMP_LEGS) {
+        part_idx = (vt == (uintptr_t)VTABLE_COMP_ARMS) ? 1 : (vt == (uintptr_t)VTABLE_COMP_CHEST ? 2 : 3);
+        if (IsReadablePtr((uintptr_t)comp + 0x104U, sizeof(int32_t))) {
+            slot_count = *(const volatile int32_t*)((uintptr_t)comp + 0x104U);
+        }
+        if (IsReadablePtr((uintptr_t)comp + 0xe90U, sizeof(uint64_t))) {
+            ri = *(const void * const volatile *)((uintptr_t)comp + 0xe90U);
+        }
+    } else {
+        return 0;
+    }
+
+    if (slot_count > 0) return 1;
+    LONG mask = InterlockedCompareExchange(&g_live_tattoo_part_mask, 0, 0);
+    if ((mask & (1L << part_idx)) != 0 && IsMyPlayerRenderInfo(ri)) {
+        return 1;
+    }
+    return 0;
+}
+
+static int InstallTattooHooks(void) {
+    if (!VerifySignature("CompositorUseLiveSlots", ADDR_COMPOSITOR_USE_LIVE_SLOTS,
+                         SIG_COMPOSITOR_USE_LIVE_SLOTS, SIG_COMPOSITOR_USE_LIVE_SLOTS_LEN)) return 0;
+    if (!VerifySignature("DefaultProvider_vt80", ADDR_DEFAULT_PROVIDER_VT80,
+                         SIG_DEFAULT_PROVIDER_VT80, SIG_DEFAULT_PROVIDER_VT80_LEN)) return 0;
+    if (!VerifySignature("CreateTattooRTs", ADDR_CREATE_TATTOO_RTS,
+                         SIG_CREATE_TATTOO_RTS, SIG_CREATE_TATTOO_RTS_LEN)) return 0;
+    if (!VerifySignature("TattooClear", ADDR_TATTOO_CLEAR,
+                         SIG_TATTOO_CLEAR, SIG_TATTOO_CLEAR_LEN)) return 0;
+    if (!VerifySignature("TattooGetPos", ADDR_TATTOO_GET_POS,
+                         SIG_TATTOO_GET_POS, SIG_TATTOO_GET_POS_LEN)) return 0;
+    if (!VerifySignature("TattooGetRotDeg", ADDR_TATTOO_GET_ROT_DEG,
+                         SIG_TATTOO_GET_ROT_DEG, SIG_TATTOO_GET_ROT_DEG_LEN)) return 0;
+    if (!VerifySignature("TattooGetScale", ADDR_TATTOO_GET_SCALE,
+                         SIG_TATTOO_GET_SCALE, SIG_TATTOO_GET_SCALE_LEN)) return 0;
+    if (!VerifySignature("TattooSetPos", ADDR_TATTOO_SET_POS,
+                         SIG_TATTOO_SET_POS, SIG_TATTOO_SET_POS_LEN)) return 0;
+    if (!VerifySignature("TattooSetRotDeg", ADDR_TATTOO_SET_ROT_DEG,
+                         SIG_TATTOO_SET_ROT_DEG, SIG_TATTOO_SET_ROT_DEG_LEN)) return 0;
+    if (!VerifySignature("TattooSetScale", ADDR_TATTOO_SET_SCALE,
+                         SIG_TATTOO_SET_SCALE, SIG_TATTOO_SET_SCALE_LEN)) return 0;
+    if (!VerifySignature("MarkUserDataDirty", ADDR_MARK_USERDATA_DIRTY,
+                         SIG_MARK_USERDATA_DIRTY, SIG_MARK_USERDATA_DIRTY_LEN)) return 0;
+
+    uint64_t orig_vt = 0;
+    if (!SafeReadU64(ADDR_DEFAULT_PROVIDER_OBJ, &orig_vt) ||
+        orig_vt != ADDR_DEFAULT_PROVIDER_VTABLE ||
+        !IsReadablePtr((uintptr_t)ADDR_DEFAULT_PROVIDER_VTABLE, 18 * sizeof(void*)) ||
+        !IsWritablePtr(ADDR_DEFAULT_PROVIDER_OBJ, sizeof(uint64_t))) {
+        BridgeLog("ERROR: DefaultProvider object/vtable check failed (got 0x%llx)",
+                  (unsigned long long)orig_vt);
+        return 0;
+    }
+
+    memcpy(g_custom_provider_vt, (const void*)ADDR_DEFAULT_PROVIDER_VTABLE, 18 * sizeof(void*));
+    g_custom_provider_vt[14] = (void*)(uintptr_t)&Hook_Provider_GetRT;          /* +0x70 */
+    g_custom_provider_vt[16] = (void*)(uintptr_t)&Hook_Provider_GetNextTattoo;  /* +0x80 */
+    *(volatile uint64_t*)ADDR_DEFAULT_PROVIDER_OBJ = (uint64_t)(uintptr_t)g_custom_provider_vt;
+    g_hook_tattoo_provider_ok = 1;
+    BridgeLog("OK: Swapped DefaultProvider vtable (0x%llx) -> %p",
+              (unsigned long long)ADDR_DEFAULT_PROVIDER_OBJ, (void*)g_custom_provider_vt);
+
+    if (!WriteAbsoluteJumpPatch("Compositor_UseLiveSlots", ADDR_COMPOSITOR_USE_LIVE_SLOTS,
+                                SIG_COMPOSITOR_USE_LIVE_SLOTS_LEN,
+                                (const void*)&Hook_Compositor_UseLiveSlots)) {
+        return 0;
+    }
+    g_hook_tattoo_live_ok = 1;
+    BridgeLog("OK: Hooked Compositor_UseLiveSlots (0x%llx) -> %p",
+              (unsigned long long)ADDR_COMPOSITOR_USE_LIVE_SLOTS, (void*)&Hook_Compositor_UseLiveSlots);
+    return 1;
+}
+
+static void EncodeTattooSlot(TattooSlotRaw *dst, const TattooSlotSpec *s) {
+    memset(dst, 0, sizeof(*dst));
+    ((FnTattooClear)ADDR_TATTOO_CLEAR)(dst);
+    ((FnTattooSetPos)ADDR_TATTOO_SET_POS)(dst, s->x, s->y);
+    ((FnTattooSetScale)ADDR_TATTOO_SET_SCALE)(dst, s->sx, s->sy);
+    ((FnTattooSetRotDeg)ADDR_TATTOO_SET_ROT_DEG)(dst, s->rot);
+    dst->rot_zone = (dst->rot_zone & 0x00FFFFFFU) | (((uint32_t)(s->zone & 0xF)) << 24);
+    dst->id_flags = (dst->id_flags & ~0x7FFU) | ((uint32_t)(s->id & 0x7FF));
+}
+
+static LONG ComputePartMask(const TattooSlotSpec *arr, int count) {
+    LONG mask = 0;
+    for (int i = 0; i < count; i++) {
+        if (arr[i].id <= 0) continue;
+        int z = arr[i].zone;
+        if (z == 0 || z == 1) {
+            mask |= (1L << 1);
+        } else if (z == 2 || z == 3) {
+            mask |= (1L << 0) | (1L << 1) | (1L << 2);
+        } else if (z == 4 || z == 5) {
+            mask |= (1L << 3);
+        } else if (z == 6) {
+            mask |= (1L << 0);
+        }
+    }
+    return mask;
+}
+
+static int SyncTattoosToGameMemoryLocked(int *out_wrote_ud) {
+    int count = g_saved_tattoo_count;
+    if (count < 0) count = 0;
+    if (count > TATTOO_MAX_SLOTS) count = TATTOO_MAX_SLOTS;
+
+    TattooSlotRaw tmp_nodes[TATTOO_MAX_SLOTS];
+    memset(tmp_nodes, 0, sizeof(tmp_nodes));
+    for (int i = 0; i < count; i++) {
+        EncodeTattooSlot(&tmp_nodes[i], &g_saved_tattoos[i]);
+        tmp_nodes[i].next = (i + 1 < count)
+            ? (uint64_t)(uintptr_t)&g_live_tattoo_nodes[i + 1]
+            : 0ULL;
+    }
+
+    LONG mask = ComputePartMask(g_saved_tattoos, count);
+    InterlockedExchange(&g_live_tattoo_count, 0);
+    memcpy(g_live_tattoo_nodes, tmp_nodes, sizeof(tmp_nodes));
+    InterlockedExchange(&g_live_tattoo_part_mask, mask);
+    InterlockedExchange(&g_live_tattoo_count, (LONG)count);
+
+    int wrote_ud = 0;
+    if (IsMyPlayerUserDataReady()) {
+        uintptr_t base_slots = ADDR_USERDATA_MYPLAYER + OFF_UD_TATTOO_SLOTS;
+        for (int i = 0; i < TATTOO_MAX_SLOTS; i++) {
+            TattooSlotRaw *dst = (TattooSlotRaw*)(base_slots + (size_t)i * TATTOO_SLOT_STRIDE);
+            if (i < count) {
+                TattooSlotRaw flat = tmp_nodes[i];
+                flat.next = 0ULL;
+                *dst = flat;
+            } else {
+                memset(dst, 0, sizeof(*dst));
+                ((FnTattooClear)ADDR_TATTOO_CLEAR)(dst);
+            }
+        }
+        uint64_t head = (count > 0) ? (uint64_t)(uintptr_t)&g_live_tattoo_nodes[0] : 0ULL;
+        *(volatile uint64_t*)(ADDR_USERDATA_MYPLAYER + OFF_UD_SKINDATA_1 + OFF_SKINDATA_TATTOO_HEAD) = head;
+        *(volatile uint64_t*)(ADDR_USERDATA_MYPLAYER + OFF_UD_SKINDATA_2 + OFF_SKINDATA_TATTOO_HEAD) = head;
+        ((FnMarkUserDataDirty)ADDR_MARK_USERDATA_DIRTY)((void*)ADDR_USERDATA_MYPLAYER, 1);
+        InterlockedExchange(&g_saved_tattoos_applied, 1);
+        wrote_ud = 1;
+    } else {
+        InterlockedExchange(&g_saved_tattoos_applied, 0);
+    }
+
+    if (out_wrote_ud) *out_wrote_ud = wrote_ud;
+    return count;
+}
+
+static void MaintainMyPlayerTattooLinks(void) {
+    if (!g_tat_cs_init) return;
+    if (!IsMyPlayerUserDataReady()) {
+        InterlockedExchange(&g_saved_tattoos_applied, 0);
+        return;
+    }
+    if (g_saved_tattoo_count > 0 && InterlockedCompareExchange(&g_saved_tattoos_applied, 0, 0) == 0) {
+        EnterCriticalSection(&g_tat_cs);
+        int wrote = 0;
+        int n = SyncTattoosToGameMemoryLocked(&wrote);
+        LeaveCriticalSection(&g_tat_cs);
+        if (wrote) {
+            BridgeLog("Reapplied %d saved offline tattoo(s) into USERDATA_MYPLAYER", n);
+        }
+        return;
+    }
+    LONG live = InterlockedCompareExchange(&g_live_tattoo_count, 0, 0);
+    uint64_t expected_head = (live > 0) ? (uint64_t)(uintptr_t)&g_live_tattoo_nodes[0] : 0ULL;
+    volatile uint64_t *p1 = (volatile uint64_t*)(ADDR_USERDATA_MYPLAYER + OFF_UD_SKINDATA_1 + OFF_SKINDATA_TATTOO_HEAD);
+    volatile uint64_t *p2 = (volatile uint64_t*)(ADDR_USERDATA_MYPLAYER + OFF_UD_SKINDATA_2 + OFF_SKINDATA_TATTOO_HEAD);
+    if (expected_head != 0ULL) {
+        if (*p1 != expected_head) *p1 = expected_head;
+        if (*p2 != expected_head) *p2 = expected_head;
+    }
+}
+
+static int SaveOfflineTattoosLocked(void) {
+    if (!g_tattoo_persist_path[0]) return 0;
+    char tmp[MAX_PATH * 2 + 16];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", g_tattoo_persist_path);
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) return 0;
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return 0;
+
+    fprintf(f, "# preset=%s\n", g_active_preset);
+    fprintf(f, "# scope=%s\n", g_active_scope);
+    for (int i = 0; i < g_saved_tattoo_count; i++) {
+        const TattooSlotSpec *s = &g_saved_tattoos[i];
+        fprintf(f, "%d %d %.6f %.6f %.6f %.6f %.3f\n",
+                s->zone, s->id, (double)s->x, (double)s->y, (double)s->sx, (double)s->sy, (double)s->rot);
+    }
+    fclose(f);
+    MoveFileExA(tmp, g_tattoo_persist_path, MOVEFILE_REPLACE_EXISTING);
+    return 1;
+}
+
+static void WriteTattooSlotsJsonLocked(void) {
+    if (!g_tattoo_slots_path[0] || !g_tattoo_slots_tmp_path[0]) return;
+    FILE *f = fopen(g_tattoo_slots_tmp_path, "wb");
+    if (!f) return;
+
+    int count = g_saved_tattoo_count;
+    if (count < 0) count = 0;
+    if (count > TATTOO_MAX_SLOTS) count = TATTOO_MAX_SLOTS;
+
+    fprintf(f,
+        "{\n"
+        "  \"ok\": true,\n"
+        "  \"count\": %d,\n"
+        "  \"max_slots\": %d,\n"
+        "  \"active_preset\": \"%s\",\n"
+        "  \"active_scope\": \"%s\",\n"
+        "  \"rts_ready\": %s,\n"
+        "  \"slots\": [\n",
+        count,
+        TATTOO_MAX_SLOTS,
+        g_active_preset,
+        g_active_scope,
+        g_tattoo_rts_ready ? "true" : "false"
+    );
+
+    for (int i = 0; i < count; i++) {
+        float qx = g_saved_tattoos[i].x;
+        float qy = g_saved_tattoos[i].y;
+        float qsx = g_saved_tattoos[i].sx;
+        float qsy = g_saved_tattoos[i].sy;
+        float qrot = g_saved_tattoos[i].rot;
+        if (g_hook_tattoo_provider_ok && (g_live_tattoo_nodes[i].id_flags & 0x7FFU) != 0U) {
+            ((FnTattooGetPos)ADDR_TATTOO_GET_POS)(&g_live_tattoo_nodes[i], &qx, &qy);
+            ((FnTattooGetScale)ADDR_TATTOO_GET_SCALE)(&g_live_tattoo_nodes[i], &qsx, &qsy);
+            ((FnTattooGetRotDeg)ADDR_TATTOO_GET_ROT_DEG)(&g_live_tattoo_nodes[i], &qrot);
+        }
+        fprintf(f,
+            "    {\"slot\": %d, \"zone\": %d, \"id\": %d, \"x\": %.4f, \"y\": %.4f, \"sx\": %.4f, \"sy\": %.4f, \"rot\": %.2f}%s\n",
+            i, g_saved_tattoos[i].zone, g_saved_tattoos[i].id,
+            (double)qx, (double)qy, (double)qsx, (double)qsy, (double)qrot,
+            (i + 1 < count) ? "," : ""
+        );
+    }
+    fprintf(f, "  ]\n}\n");
+    fclose(f);
+    MoveFileExA(g_tattoo_slots_tmp_path, g_tattoo_slots_path, MOVEFILE_REPLACE_EXISTING);
+}
+
+static float ClampFloat(float v, float lo, float hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static float NormalizeRotDeg(float deg) {
+    while (deg < 0.0f) deg += 360.0f;
+    while (deg >= 360.0f) deg -= 360.0f;
+    return deg;
+}
+
+static int ParseTattooLinesFile(const char *path,
+                                TattooSlotSpec *out_slots,
+                                int max_slots,
+                                char *out_preset,
+                                size_t preset_sz,
+                                char *out_scope,
+                                size_t scope_sz,
+                                int *out_replace) {
+    if (!path || !path[0]) return -1;
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+
+    if (out_preset && preset_sz > 0) out_preset[0] = '\0';
+    if (out_scope && scope_sz > 0) out_scope[0] = '\0';
+    if (out_replace) *out_replace = 1;
+
+    int count = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '\r' || *p == '\n') continue;
+        if (*p == '#') {
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+            if (strncmp(p, "preset=", 7) == 0 && out_preset) {
+                SanitizeToken(p + 7, out_preset, preset_sz);
+            } else if (strncmp(p, "scope=", 6) == 0 && out_scope) {
+                SanitizeToken(p + 6, out_scope, scope_sz);
+            } else if (strncmp(p, "replace=", 8) == 0 && out_replace) {
+                *out_replace = (atoi(p + 8) != 0) ? 1 : 0;
+            }
+            continue;
+        }
+        if (count >= max_slots) break;
+
+        int zone = -1, id = 0;
+        double x = 0.0, y = 0.0, sx = 0.25, sy = 0.25, rot = 0.0;
+        if (sscanf(p, "%d %d %lf %lf %lf %lf %lf", &zone, &id, &x, &y, &sx, &sy, &rot) < 6) {
+            continue;
+        }
+        if (zone < 0 || zone > 6 || id < 1 || id > TATTOO_MAX_ID) continue;
+
+        out_slots[count].zone = zone;
+        out_slots[count].id = id;
+        out_slots[count].x = ClampFloat((float)x, -1.0f, 1.0f);
+        out_slots[count].y = ClampFloat((float)y, -1.0f, 1.0f);
+        out_slots[count].sx = ClampFloat((float)sx, 0.1f, 5.0f);
+        out_slots[count].sy = ClampFloat((float)sy, 0.1f, 5.0f);
+        out_slots[count].rot = NormalizeRotDeg((float)rot);
+        count++;
+    }
+    fclose(f);
+    return count;
+}
+
+static void LoadOfflineTattoos(void) {
+    if (!g_tat_cs_init) return;
+    TattooSlotSpec tmp[TATTOO_MAX_SLOTS];
+    char preset[64] = {0};
+    char scope[32] = {0};
+    int dummy_replace = 1;
+    int parsed = ParseTattooLinesFile(g_tattoo_persist_path, tmp, TATTOO_MAX_SLOTS,
+                                      preset, sizeof(preset), scope, sizeof(scope), &dummy_replace);
+    if (parsed < 0) return;
+
+    EnterCriticalSection(&g_tat_cs);
+    g_saved_tattoo_count = parsed;
+    if (parsed > 0) {
+        memcpy(g_saved_tattoos, tmp, (size_t)parsed * sizeof(TattooSlotSpec));
+    }
+    snprintf(g_active_preset, sizeof(g_active_preset), "%s", preset);
+    snprintf(g_active_scope, sizeof(g_active_scope), "%s", scope);
+    if (g_hook_tattoo_provider_ok) {
+        int wrote = 0;
+        SyncTattoosToGameMemoryLocked(&wrote);
+    }
+    WriteTattooSlotsJsonLocked();
+    LeaveCriticalSection(&g_tat_cs);
+
+    if (parsed > 0) {
+        BridgeLog("Loaded %d offline tattoo slot(s) from offline_tattoos.txt (preset=%s scope=%s)",
+                  parsed, preset[0] ? preset : "custom", scope[0] ? scope : "custom");
+    }
+}
+
+static int ApplyTattooPackCommand(char *msg, size_t msg_sz) {
+    TattooSlotSpec incoming[TATTOO_MAX_SLOTS];
+    char preset[64] = {0};
+    char scope[32] = {0};
+    int replace = 1;
+    int count = ParseTattooLinesFile(g_tattoo_pack_cmd_path, incoming, TATTOO_MAX_SLOTS,
+                                     preset, sizeof(preset), scope, sizeof(scope), &replace);
+    if (count <= 0) {
+        snprintf(msg, msg_sz, "tattoo_pack_cmd.txt missing or empty");
+        return 0;
+    }
+
+    EnterCriticalSection(&g_tat_cs);
+    if (replace) {
+        g_saved_tattoo_count = count;
+        memcpy(g_saved_tattoos, incoming, (size_t)count * sizeof(TattooSlotSpec));
+        snprintf(g_active_preset, sizeof(g_active_preset), "%s", preset);
+        snprintf(g_active_scope, sizeof(g_active_scope), "%s", scope);
+    } else {
+        int space = TATTOO_MAX_SLOTS - g_saved_tattoo_count;
+        if (count > space) {
+            LeaveCriticalSection(&g_tat_cs);
+            snprintf(msg, msg_sz, "Not enough free tattoo slots (have %d, need %d)", space, count);
+            return 0;
+        }
+        memcpy(&g_saved_tattoos[g_saved_tattoo_count], incoming, (size_t)count * sizeof(TattooSlotSpec));
+        g_saved_tattoo_count += count;
+        if (preset[0]) snprintf(g_active_preset, sizeof(g_active_preset), "%s", preset);
+        if (scope[0]) snprintf(g_active_scope, sizeof(g_active_scope), "%s", scope);
+    }
+
+    SaveOfflineTattoosLocked();
+    int wrote_ud = 0;
+    int total = SyncTattoosToGameMemoryLocked(&wrote_ud);
+    WriteTattooSlotsJsonLocked();
+    LeaveCriticalSection(&g_tat_cs);
+
+    snprintf(msg, msg_sz, "Applied tattoo pack %s (%s): %d slot(s), total=%d/100 (userdata=%d)",
+             preset[0] ? preset : "custom", scope[0] ? scope : "custom", count, total, wrote_ud);
+    return 1;
+}
+
+static int ClearTattoosCommand(char *msg, size_t msg_sz) {
+    EnterCriticalSection(&g_tat_cs);
+    int prev = g_saved_tattoo_count;
+    g_saved_tattoo_count = 0;
+    g_active_preset[0] = '\0';
+    g_active_scope[0] = '\0';
+    SaveOfflineTattoosLocked();
+    int wrote_ud = 0;
+    SyncTattoosToGameMemoryLocked(&wrote_ud);
+    WriteTattooSlotsJsonLocked();
+    LeaveCriticalSection(&g_tat_cs);
+
+    snprintf(msg, msg_sz, "Cleared %d tattoo slot(s) (userdata=%d)", prev, wrote_ud);
+    return 1;
+}
+
+static int InjectTattooCommand(const TattooSlotSpec *spec, int slot_idx, char *msg, size_t msg_sz) {
+    if (!spec || spec->zone < 0 || spec->zone > 6 || spec->id < 1 || spec->id > TATTOO_MAX_ID) {
+        snprintf(msg, msg_sz, "Invalid tattoo zone or ID (1..%d)", TATTOO_MAX_ID);
+        return 0;
+    }
+
+    TattooSlotSpec clean = *spec;
+    clean.x = ClampFloat(clean.x, -1.0f, 1.0f);
+    clean.y = ClampFloat(clean.y, -1.0f, 1.0f);
+    clean.sx = ClampFloat(clean.sx, 0.1f, 5.0f);
+    clean.sy = ClampFloat(clean.sy, 0.1f, 5.0f);
+    clean.rot = NormalizeRotDeg(clean.rot);
+
+    EnterCriticalSection(&g_tat_cs);
+    int target_slot = slot_idx;
+    if (target_slot < 0 || target_slot >= g_saved_tattoo_count) {
+        if (g_saved_tattoo_count >= TATTOO_MAX_SLOTS) {
+            LeaveCriticalSection(&g_tat_cs);
+            snprintf(msg, msg_sz, "All %d tattoo slots are full", TATTOO_MAX_SLOTS);
+            return 0;
+        }
+        target_slot = g_saved_tattoo_count++;
+    }
+    g_saved_tattoos[target_slot] = clean;
+    SaveOfflineTattoosLocked();
+    int wrote_ud = 0;
+    int total = SyncTattoosToGameMemoryLocked(&wrote_ud);
+    WriteTattooSlotsJsonLocked();
+    LeaveCriticalSection(&g_tat_cs);
+
+    snprintf(msg, msg_sz, "Injected tattoo id=%d zone=%d at slot %d (total=%d/100)",
+             clean.id, clean.zone, target_slot, total);
+    return 1;
+}
+
+static int RemoveTattooCommand(int slot_idx, char *msg, size_t msg_sz) {
+    EnterCriticalSection(&g_tat_cs);
+    if (slot_idx < 0 || slot_idx >= g_saved_tattoo_count) {
+        LeaveCriticalSection(&g_tat_cs);
+        snprintf(msg, msg_sz, "Invalid slot %d (active count=%d)", slot_idx, g_saved_tattoo_count);
+        return 0;
+    }
+    int removed_id = g_saved_tattoos[slot_idx].id;
+    for (int i = slot_idx; i + 1 < g_saved_tattoo_count; i++) {
+        g_saved_tattoos[i] = g_saved_tattoos[i + 1];
+    }
+    g_saved_tattoo_count--;
+    SaveOfflineTattoosLocked();
+    int wrote_ud = 0;
+    SyncTattoosToGameMemoryLocked(&wrote_ud);
+    WriteTattooSlotsJsonLocked();
+    LeaveCriticalSection(&g_tat_cs);
+
+    snprintf(msg, msg_sz, "Removed tattoo slot %d (id=%d, remaining=%d/100)",
+             slot_idx, removed_id, g_saved_tattoo_count);
+    return 1;
+}
+
 /* Game state & mutation helpers */
 static int GetRealGameMode(void) {
     uint64_t mgr = 0;
@@ -901,6 +1602,562 @@ static uintptr_t GetCareerCurrencyObjPtr(void) {
     uint64_t obj = 0;
     if (!SafeReadU64(ADDR_PTR_CAREER_CURRENCY, &obj) || obj == 0) return 0;
     return (uintptr_t)obj;
+}
+
+/* Offline Practice & TK_WORLD hooks + diagnostics */
+typedef uint32_t* (*FnGetArenaNetMode)(void *self, uint32_t *out, int arena_id);
+typedef void      (*FnTkWorldActivateMenu)(void);
+typedef uint64_t  (*FnPreludeGoToPractice)(void);
+typedef uint64_t  (*FnStoryGoToPractice)(void *a1, void *a2, void *a3, void *a4);
+
+static FnGetArenaNetMode     g_orig_get_arena_net_mode = NULL;
+static void                 *g_netmode_trampoline = NULL;
+static FnTkWorldActivateMenu g_orig_tkworld_activate_menu = NULL;
+static void                 *g_tkworld_activate_trampoline = NULL;
+static FnPreludeGoToPractice g_orig_prelude_go_to_practice = NULL;
+static void                 *g_prelude_practice_trampoline = NULL;
+static FnStoryGoToPractice   g_orig_story_go_to_practice = NULL;
+
+typedef struct TkWorldDiag {
+    int32_t  tk_state;
+    int32_t  activated;
+    int32_t  online_err;
+    int32_t  desired_loc;
+    int32_t  has_desired;
+    int32_t  arena_id;
+    int      load_pct;
+    int32_t  online_profile_state;
+    int32_t  world_m_state;
+    int32_t  world_arena_id;
+    int32_t  mgr_sync_418;
+    int32_t  sub38_ready_1e0;
+    int32_t  sub38_load_1e8;
+    uint32_t sub38_start_crc;
+    int32_t  child_count;
+    int      tpf_found;
+    int32_t  tpf_state_298;
+    int32_t  tpf_enter_310;
+    int32_t  tpf_type_488;
+    int      gate3_ptr_nonzero;
+    int32_t  gate3_state;
+    int32_t  gate4_val;
+    int      practice_avail;
+    uint32_t practice_type;
+    uint32_t career_event;
+    int      in_college;
+    int      in_gleague;
+    int      drafted;
+    int      prelude_over;
+    uint32_t story_next_state;
+    int      college_practice_flag;
+} TkWorldDiag;
+
+static int ReadOnlineProfileState(void) {
+    uint64_t prof = 0;
+    int32_t st = -1;
+    if (!SafeReadU64(ADDR_PTR_ONLINE_PROFILE, &prof) || prof == 0) return -1;
+    if (!SafeReadI32((uintptr_t)prof + OFF_PROFILE_SIGNIN_STATE, &st)) return -1;
+    return (int)st;
+}
+
+__attribute__((noinline))
+static uint32_t* Hook_GetArenaNetMode(void *self, uint32_t *out, int arena_id) {
+    uint32_t *res = g_orig_get_arena_net_mode(self, out, arena_id);
+    if (g_cfg.offline_practice_fix && res != NULL &&
+        IsWritablePtr((uintptr_t)res, sizeof(uint32_t))) {
+        uint32_t orig_mode = *res;
+        if (orig_mode != 0U) {
+            *res = 0U;
+            InterlockedIncrement64(&g_tkworld_netmode_forced_offline);
+            if (arena_id >= 0 && arena_id < 32) {
+                LONG bit = (LONG)(1UL << (unsigned)arena_id);
+                for (;;) {
+                    LONG old_mask = InterlockedCompareExchange(&g_netmode_logged_mask, 0, 0);
+                    if ((old_mask & bit) != 0) break;
+                    if (InterlockedCompareExchange(&g_netmode_logged_mask,
+                                                   old_mask | bit, old_mask) == old_mask) {
+                        BridgeLog("INFO: GetArenaNetMode(arena=%d) forced offline (%u -> 0)",
+                                  arena_id, (unsigned)orig_mode);
+                        break;
+                    }
+                }
+            } else if (InterlockedCompareExchange(&g_netmode_logged_other, 1, 0) == 0) {
+                BridgeLog("INFO: GetArenaNetMode(arena=%d) forced offline (%u -> 0)",
+                          arena_id, (unsigned)orig_mode);
+            }
+        }
+    }
+    return res;
+}
+
+__attribute__((noinline))
+static void Hook_TkWorld_ActivateMenu(void) {
+    int32_t desired_loc = 0, has_desired = 0, arena_id = 0;
+    int32_t activated = 0, online_err = 0, force_loc1 = 0;
+    SafeReadI32(ADDR_TKWORLD_DESIRED_LOC, &desired_loc);
+    SafeReadI32(ADDR_TKWORLD_HAS_DESIRED_LOC, &has_desired);
+    SafeReadI32(ADDR_TKWORLD_ARENA_ID, &arena_id);
+    SafeReadI32(ADDR_TKWORLD_ACTIVATED, &activated);
+    SafeReadI32(ADDR_TKWORLD_ONLINE_ERR, &online_err);
+    SafeReadI32(ADDR_TKWORLD_FORCE_LOC1_FLAG, &force_loc1);
+    int prof_state = ReadOnlineProfileState();
+
+    uintptr_t cd = GetCareerDataPtr();
+    int story_valid = 0;
+    uint8_t practice_avail = 0, prelude_over = 0, college_practice = 0;
+    uint32_t story_next = 0;
+    if (cd != 0) {
+        SafeReadU8(cd + OFF_CD_PRACTICE_AVAIL, &practice_avail);
+        uintptr_t sd = cd + OFF_CD_STORY_DATA;
+        if (SafeReadU8(sd + OFF_SD_PRELUDE_OVER, &prelude_over) &&
+            SafeReadU8(sd + OFF_SD_COLLEGE_PRACTICE, &college_practice) &&
+            SafeReadU32(sd + OFF_SD_NEXT_STATE, &story_next)) {
+            story_valid = 1;
+        }
+    }
+
+    int req_pending = 0;
+    if (InterlockedCompareExchange(&g_practice_req_pending, 0, 0) != 0) {
+        ULONGLONG age = GetTickCount64() - (ULONGLONG)InterlockedCompareExchange64(&g_practice_req_tick, 0, 0);
+        if (age < 30000ULL) {
+            req_pending = 1;
+        }
+    }
+
+    int is_practice_route = req_pending ||
+        (story_valid && (story_next == 0x2fU ||
+                         (prelude_over == 0U && college_practice == 1U && story_next != 0x0fU)));
+
+    BridgeLog("TKWORLD ActivateMenu PRE: desired=%d has=%d arena=%d act=%d err=%d force1=%d prof=%d req=%d route_practice=%d next=0x%x col_prac=%u prel=%u avail=%u",
+              (int)desired_loc, (int)has_desired, (int)arena_id, (int)activated, (int)online_err,
+              (int)force_loc1, prof_state, req_pending, is_practice_route,
+              (unsigned)story_next, (unsigned)college_practice, (unsigned)prelude_over, (unsigned)practice_avail);
+
+    if (g_cfg.offline_practice_fix && is_practice_route) {
+        SafeWriteU32(ADDR_TKWORLD_HAS_DESIRED_LOC, 1U);
+        SafeWriteU32(ADDR_TKWORLD_DESIRED_LOC, (uint32_t)ARENA_ID_TEAM_PRACTICE);
+        SafeWriteU32(ADDR_TKWORLD_ARENA_ID, (uint32_t)ARENA_ID_TEAM_PRACTICE);
+        SafeWriteU32(ADDR_TKWORLD_ACTIVATED, 0U);
+        if (cd != 0 && practice_avail == 0U) {
+            SafeWriteU8(cd + OFF_CD_PRACTICE_AVAIL, 1U);
+        }
+        InterlockedExchange(&g_practice_req_pending, 0);
+        InterlockedIncrement64(&g_practice_routes_fixed);
+    }
+
+    g_orig_tkworld_activate_menu();
+
+    SafeReadI32(ADDR_TKWORLD_DESIRED_LOC, &desired_loc);
+    SafeReadI32(ADDR_TKWORLD_ARENA_ID, &arena_id);
+    SafeReadI32(ADDR_TKWORLD_ACTIVATED, &activated);
+    SafeReadI32(ADDR_TKWORLD_ONLINE_ERR, &online_err);
+
+    if (g_cfg.offline_practice_fix && is_practice_route) {
+        if (arena_id != ARENA_ID_TEAM_PRACTICE) {
+            int prev_arena = (int)arena_id;
+            SafeWriteU32(ADDR_TKWORLD_DESIRED_LOC, (uint32_t)ARENA_ID_TEAM_PRACTICE);
+            SafeWriteU32(ADDR_TKWORLD_ARENA_ID, (uint32_t)ARENA_ID_TEAM_PRACTICE);
+            desired_loc = ARENA_ID_TEAM_PRACTICE;
+            arena_id = ARENA_ID_TEAM_PRACTICE;
+            BridgeLog("INFO: TkWorld_ActivateMenu post-corrected arena %d -> %d",
+                      prev_arena, ARENA_ID_TEAM_PRACTICE);
+        }
+        if (online_err == 1 && activated == 0) {
+            SafeWriteU32(ADDR_TKWORLD_ONLINE_ERR, 0U);
+            SafeWriteU32(ADDR_TKWORLD_ACTIVATED, 1U);
+            online_err = 0;
+            activated = 1;
+            BridgeLog("INFO: TkWorld_ActivateMenu cleared offline online_err and set activated=1 for Practice");
+        }
+    }
+
+    BridgeLog("TKWORLD ActivateMenu POST: desired=%d arena=%d act=%d err=%d",
+              (int)desired_loc, (int)arena_id, (int)activated, (int)online_err);
+}
+
+__attribute__((noinline))
+static uint64_t Hook_PreludeLanding_GoToPractice(void) {
+    InterlockedExchange(&g_practice_req_pending, 1);
+    InterlockedExchange64(&g_practice_req_tick, (LONG64)GetTickCount64());
+
+    uintptr_t cd = GetCareerDataPtr();
+    uint8_t in_col = 0, in_gl = 0, drafted = 0, prel = 0, col_prac = 0, avail = 0;
+    uint32_t next_st = 0, ev = 0, ptype = 0;
+    if (cd != 0) {
+        SafeReadU8(cd + OFF_CD_PRACTICE_AVAIL, &avail);
+        SafeReadU32(cd + OFF_CD_PRACTICE_TYPE, &ptype);
+        SafeReadU32(cd + OFF_CD_STORY_EVENT, &ev);
+        uintptr_t sd = cd + OFF_CD_STORY_DATA;
+        SafeReadU8(sd + OFF_SD_IN_COLLEGE, &in_col);
+        SafeReadU8(sd + OFF_SD_IN_GLEAGUE, &in_gl);
+        SafeReadU8(sd + OFF_SD_DRAFTED, &drafted);
+        SafeReadU8(sd + OFF_SD_PRELUDE_OVER, &prel);
+        SafeReadU8(sd + OFF_SD_COLLEGE_PRACTICE, &col_prac);
+        SafeReadU32(sd + OFF_SD_NEXT_STATE, &next_st);
+        if (g_cfg.offline_practice_fix && avail == 0U) {
+            SafeWriteU8(cd + OFF_CD_PRACTICE_AVAIL, 1U);
+        }
+    }
+    BridgeLog("TKWORLD Prelude_GoToPractice PRE: col=%u gl=%u draft=%u prel=%u colP=%u next=0x%x ev=0x%x avail=%u type=%u",
+              (unsigned)in_col, (unsigned)in_gl, (unsigned)drafted, (unsigned)prel,
+              (unsigned)col_prac, (unsigned)next_st, (unsigned)ev, (unsigned)avail, (unsigned)ptype);
+
+    uint64_t ret = g_orig_prelude_go_to_practice();
+
+    int32_t desired_loc = 0, has_desired = 0;
+    SafeReadI32(ADDR_TKWORLD_DESIRED_LOC, &desired_loc);
+    SafeReadI32(ADDR_TKWORLD_HAS_DESIRED_LOC, &has_desired);
+    if (cd != 0) {
+        uintptr_t sd = cd + OFF_CD_STORY_DATA;
+        SafeReadU8(sd + OFF_SD_COLLEGE_PRACTICE, &col_prac);
+        SafeReadU32(sd + OFF_SD_NEXT_STATE, &next_st);
+    }
+    BridgeLog("TKWORLD Prelude_GoToPractice POST: ret=0x%llx colP=%u next=0x%x des=%d has=%d",
+              (unsigned long long)ret, (unsigned)col_prac, (unsigned)next_st,
+              (int)desired_loc, (int)has_desired);
+    return ret;
+}
+
+__attribute__((noinline))
+static uint64_t Hook_Story_GoToPractice(void *a1, void *a2, void *a3, void *a4) {
+    InterlockedExchange(&g_practice_req_pending, 1);
+    InterlockedExchange64(&g_practice_req_tick, (LONG64)GetTickCount64());
+
+    uintptr_t cd = GetCareerDataPtr();
+    uint8_t avail = 0;
+    if (cd != 0) {
+        SafeReadU8(cd + OFF_CD_PRACTICE_AVAIL, &avail);
+    }
+    int32_t desired_loc = 0, has_desired = 0, arena_id = 0;
+    SafeReadI32(ADDR_TKWORLD_DESIRED_LOC, &desired_loc);
+    SafeReadI32(ADDR_TKWORLD_HAS_DESIRED_LOC, &has_desired);
+    SafeReadI32(ADDR_TKWORLD_ARENA_ID, &arena_id);
+
+    BridgeLog("TKWORLD Story_GoToPractice PRE: des=%d has=%d arena=%d avail=%u",
+              (int)desired_loc, (int)has_desired, (int)arena_id, (unsigned)avail);
+
+    if (g_cfg.offline_practice_fix) {
+        SafeWriteU32(ADDR_TKWORLD_HAS_DESIRED_LOC, 1U);
+        SafeWriteU32(ADDR_TKWORLD_DESIRED_LOC, (uint32_t)ARENA_ID_TEAM_PRACTICE);
+        if (cd != 0 && avail == 0U) {
+            SafeWriteU8(cd + OFF_CD_PRACTICE_AVAIL, 1U);
+        }
+    }
+
+    uint64_t ret = g_orig_story_go_to_practice(a1, a2, a3, a4);
+
+    SafeReadI32(ADDR_TKWORLD_DESIRED_LOC, &desired_loc);
+    SafeReadI32(ADDR_TKWORLD_HAS_DESIRED_LOC, &has_desired);
+    SafeReadI32(ADDR_TKWORLD_ARENA_ID, &arena_id);
+    BridgeLog("TKWORLD Story_GoToPractice POST: ret=0x%llx des=%d has=%d arena=%d",
+              (unsigned long long)ret, (int)desired_loc, (int)has_desired, (int)arena_id);
+    return ret;
+}
+
+static int InstallGetArenaNetModeHook(void) {
+    if (!VerifySignature("GetArenaNetMode", ADDR_GET_ARENA_NET_MODE,
+                         SIG_GET_ARENA_NET_MODE, SIG_GET_ARENA_NET_MODE_LEN)) {
+        return 0;
+    }
+    if (!InstallRawTrampolineHook("GetArenaNetMode", ADDR_GET_ARENA_NET_MODE,
+                                  SIG_GET_ARENA_NET_MODE, SIG_GET_ARENA_NET_MODE_LEN,
+                                  (const void*)&Hook_GetArenaNetMode, &g_netmode_trampoline)) {
+        return 0;
+    }
+    g_orig_get_arena_net_mode = (FnGetArenaNetMode)g_netmode_trampoline;
+    return 1;
+}
+
+static int InstallTkWorldActivateHook(void) {
+    if (!VerifySignature("TkWorld_ActivateMenu", ADDR_TKWORLD_ACTIVATE_MENU,
+                         SIG_TKWORLD_ACTIVATE_MENU, SIG_TKWORLD_ACTIVATE_MENU_LEN)) {
+        return 0;
+    }
+    uint8_t *tramp = (uint8_t*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!tramp) {
+        BridgeLog("ERROR: VirtualAlloc failed for TkWorld_ActivateMenu trampoline (%lu)", GetLastError());
+        return 0;
+    }
+    /* Relocate mov dword [0x143f7a984], edi in 18-byte prologue using rax (overwritten at 0x141702102 call):
+     * 48 89 5C 24 08             mov [rsp+8], rbx
+     * 57                         push rdi
+     * 48 83 EC 60                sub rsp, 0x60
+     * 33 FF                      xor edi, edi
+     * 48 B8 <ADDR_TKWORLD_FLAG_984>  movabs rax, 0x143f7a984
+     * 89 38                      mov dword [rax], edi
+     * FF 25 00 00 00 00 <ret>    jmp 0x141702102
+     */
+    size_t pos = 0;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x89; tramp[pos++] = 0x5C; tramp[pos++] = 0x24; tramp[pos++] = 0x08;
+    tramp[pos++] = 0x57;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x83; tramp[pos++] = 0xEC; tramp[pos++] = 0x60;
+    tramp[pos++] = 0x33; tramp[pos++] = 0xFF;
+    tramp[pos++] = 0x48; tramp[pos++] = 0xB8;
+    uint64_t flag_va = (uint64_t)ADDR_TKWORLD_FLAG_984;
+    memcpy(&tramp[pos], &flag_va, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    tramp[pos++] = 0x89; tramp[pos++] = 0x38;
+    tramp[pos++] = 0xFF; tramp[pos++] = 0x25;
+    tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00;
+    uint64_t ret_addr = (uint64_t)(ADDR_TKWORLD_ACTIVATE_MENU + SIG_TKWORLD_ACTIVATE_MENU_LEN);
+    memcpy(&tramp[pos], &ret_addr, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    FlushInstructionCache(GetCurrentProcess(), tramp, 64);
+
+    if (!WriteAbsoluteJumpPatch("TkWorld_ActivateMenu", ADDR_TKWORLD_ACTIVATE_MENU,
+                                SIG_TKWORLD_ACTIVATE_MENU_LEN,
+                                (const void*)&Hook_TkWorld_ActivateMenu)) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return 0;
+    }
+    g_tkworld_activate_trampoline = tramp;
+    g_orig_tkworld_activate_menu = (FnTkWorldActivateMenu)(void*)tramp;
+    BridgeLog("OK: Hooked TkWorld_ActivateMenu (0x%llx) -> %p (tramp=%p, len=%zu)",
+              (unsigned long long)ADDR_TKWORLD_ACTIVATE_MENU,
+              (void*)&Hook_TkWorld_ActivateMenu, tramp, pos);
+    return 1;
+}
+
+static int InstallPreludePracticeHook(void) {
+    if (!VerifySignature("PreludeLanding_GoToPractice", ADDR_PRELUDE_GO_TO_PRACTICE,
+                         SIG_PRELUDE_GO_TO_PRACTICE, SIG_PRELUDE_GO_TO_PRACTICE_LEN)) {
+        return 0;
+    }
+    uint8_t *tramp = (uint8_t*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!tramp) {
+        BridgeLog("ERROR: VirtualAlloc failed for PreludeLanding_GoToPractice trampoline (%lu)", GetLastError());
+        return 0;
+    }
+    /* Relocate the two RIP-relative calls in 17-byte prologue:
+     * 48 83 EC 48                  sub rsp, 0x48
+     * 48 B8 <ADDR_GET_STORY_DATA>  movabs rax, 0x1411c2de0
+     * FF D0                        call rax
+     * 48 8B C8                     mov rcx, rax
+     * 48 B8 <ADDR_GET_STORY_PHASE> movabs rax, 0x1411d8880
+     * FF D0                        call rax
+     * FF 25 00 00 00 00 <ret>      jmp 0x1405c17d1
+     */
+    size_t pos = 0;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x83; tramp[pos++] = 0xEC; tramp[pos++] = 0x48;
+    tramp[pos++] = 0x48; tramp[pos++] = 0xB8;
+    uint64_t get_sd_va = (uint64_t)ADDR_GET_STORY_DATA;
+    memcpy(&tramp[pos], &get_sd_va, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    tramp[pos++] = 0xFF; tramp[pos++] = 0xD0;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x8B; tramp[pos++] = 0xC8;
+    tramp[pos++] = 0x48; tramp[pos++] = 0xB8;
+    uint64_t get_phase_va = (uint64_t)ADDR_GET_STORY_PHASE;
+    memcpy(&tramp[pos], &get_phase_va, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    tramp[pos++] = 0xFF; tramp[pos++] = 0xD0;
+    tramp[pos++] = 0xFF; tramp[pos++] = 0x25;
+    tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00;
+    uint64_t ret_addr = (uint64_t)(ADDR_PRELUDE_GO_TO_PRACTICE + SIG_PRELUDE_GO_TO_PRACTICE_LEN);
+    memcpy(&tramp[pos], &ret_addr, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    FlushInstructionCache(GetCurrentProcess(), tramp, 64);
+
+    if (!WriteAbsoluteJumpPatch("PreludeLanding_GoToPractice", ADDR_PRELUDE_GO_TO_PRACTICE,
+                                SIG_PRELUDE_GO_TO_PRACTICE_LEN,
+                                (const void*)&Hook_PreludeLanding_GoToPractice)) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return 0;
+    }
+    g_prelude_practice_trampoline = tramp;
+    g_orig_prelude_go_to_practice = (FnPreludeGoToPractice)(void*)tramp;
+    BridgeLog("OK: Hooked PreludeLanding_GoToPractice (0x%llx) -> %p (tramp=%p, len=%zu)",
+              (unsigned long long)ADDR_PRELUDE_GO_TO_PRACTICE,
+              (void*)&Hook_PreludeLanding_GoToPractice, tramp, pos);
+    return 1;
+}
+
+static int InstallStoryPracticeVtableHook(void) {
+    uint64_t slot_val = 0;
+    if (!SafeReadU64(ADDR_STORY_GOTO_PRACTICE_VSLOT, &slot_val) ||
+        slot_val != ADDR_STORY_GOTO_PRACTICE) {
+        BridgeLog("ERROR: Story_GoToPractice vslot mismatch (got 0x%llx, expected 0x%llx)",
+                  (unsigned long long)slot_val, (unsigned long long)ADDR_STORY_GOTO_PRACTICE);
+        return 0;
+    }
+    if (!VerifySignature("Story_GoToPractice", ADDR_STORY_GOTO_PRACTICE,
+                         SIG_STORY_GOTO_PRACTICE, SIG_STORY_GOTO_PRACTICE_LEN)) {
+        return 0;
+    }
+    DWORD old_prot = 0;
+    if (!VirtualProtect((LPVOID)ADDR_STORY_GOTO_PRACTICE_VSLOT, sizeof(uint64_t),
+                        PAGE_READWRITE, &old_prot)) {
+        BridgeLog("ERROR: VirtualProtect failed for Story_GoToPractice vslot (%lu)", GetLastError());
+        return 0;
+    }
+    g_orig_story_go_to_practice = (FnStoryGoToPractice)ADDR_STORY_GOTO_PRACTICE;
+    *(volatile uint64_t*)ADDR_STORY_GOTO_PRACTICE_VSLOT = (uint64_t)(uintptr_t)&Hook_Story_GoToPractice;
+    VirtualProtect((LPVOID)ADDR_STORY_GOTO_PRACTICE_VSLOT, sizeof(uint64_t), old_prot, &old_prot);
+    BridgeLog("OK: Hooked Story_GoToPractice vslot (0x%llx -> 0x%llx) -> %p",
+              (unsigned long long)ADDR_STORY_GOTO_PRACTICE_VSLOT,
+              (unsigned long long)ADDR_STORY_GOTO_PRACTICE,
+              (void*)&Hook_Story_GoToPractice);
+    return 1;
+}
+
+static void PollTkWorldDiagnostics(TkWorldDiag *d) {
+    static int s_init = 0;
+    static int32_t s_prev_tk = 0, s_prev_act = 0, s_prev_err = 0;
+    static int32_t s_prev_arena = 0, s_prev_desired = 0, s_prev_ms = -1;
+    static int32_t s_prev_l1e8 = -1, s_prev_tpf298 = -1, s_prev_tpf310 = -1;
+    static ULONGLONG s_stall96_start = 0;
+    static int s_stall96_logged = 0;
+
+    memset(d, 0, sizeof(*d));
+    d->online_profile_state = ReadOnlineProfileState();
+    d->world_m_state = -1;
+    d->world_arena_id = -1;
+    d->mgr_sync_418 = -1;
+    d->sub38_ready_1e0 = -1;
+    d->sub38_load_1e8 = -1;
+    d->child_count = -1;
+    d->tpf_state_298 = -1;
+    d->tpf_enter_310 = -1;
+    d->tpf_type_488 = -1;
+    d->gate3_state = -1;
+    d->gate4_val = -1;
+    d->practice_avail = -1;
+    d->in_college = -1;
+    d->in_gleague = -1;
+    d->drafted = -1;
+    d->prelude_over = -1;
+    d->college_practice_flag = -1;
+
+    SafeReadI32(ADDR_TKWORLD_STATE, &d->tk_state);
+    SafeReadI32(ADDR_TKWORLD_ACTIVATED, &d->activated);
+    SafeReadI32(ADDR_TKWORLD_ONLINE_ERR, &d->online_err);
+    SafeReadI32(ADDR_TKWORLD_DESIRED_LOC, &d->desired_loc);
+    SafeReadI32(ADDR_TKWORLD_HAS_DESIRED_LOC, &d->has_desired);
+    SafeReadI32(ADDR_TKWORLD_ARENA_ID, &d->arena_id);
+
+    float prog = 0.0f;
+    if (SafeReadFloat(ADDR_TKWORLD_LOAD_PROGRESS, &prog)) {
+        if (prog < 0.0f) prog = 0.0f;
+        if (prog > 1.0f) prog = 1.0f;
+        d->load_pct = (int)(prog * 100.0f + 0.5f);
+    }
+
+    uint64_t g3p = 0;
+    if (SafeReadU64(ADDR_TKWORLD_GATE3_PTR, &g3p)) {
+        d->gate3_ptr_nonzero = (g3p != 0ULL) ? 1 : 0;
+    }
+    SafeReadI32(ADDR_TKWORLD_GATE3_STATE, &d->gate3_state);
+    SafeReadI32(ADDR_TKWORLD_GATE4_VAL, &d->gate4_val);
+
+    uint64_t mgr = 0;
+    if (SafeReadU64(ADDR_PTR_TKWORLD_MGR, &mgr) && mgr != 0) {
+        SafeReadI32((uintptr_t)mgr + OFF_TKMGR_SYNC_418, &d->mgr_sync_418);
+    }
+
+    uint64_t ws = 0;
+    if (SafeReadU64(ADDR_PTR_TKWORLD, &ws) && ws != 0) {
+        SafeReadI32((uintptr_t)ws + OFF_WS_ARENA_ID, &d->world_arena_id);
+        SafeReadI32((uintptr_t)ws + OFF_WS_MSTATE, &d->world_m_state);
+        uint64_t sub38 = 0;
+        if (SafeReadU64((uintptr_t)ws + OFF_WS_SUB38, &sub38) && sub38 != 0) {
+            SafeReadI32((uintptr_t)sub38 + OFF_SUB38_READY_1E0, &d->sub38_ready_1e0);
+            SafeReadI32((uintptr_t)sub38 + OFF_SUB38_LOAD_1E8, &d->sub38_load_1e8);
+            SafeReadU32((uintptr_t)sub38 + OFF_SUB38_START_CRC, &d->sub38_start_crc);
+            int32_t cnt = 0;
+            uint64_t arr = 0;
+            if (SafeReadI32((uintptr_t)sub38 + OFF_SUB38_CHILD_COUNT, &cnt) && cnt >= 0) {
+                d->child_count = cnt;
+                if (cnt > 0 && SafeReadU64((uintptr_t)sub38 + OFF_SUB38_CHILD_ARR, &arr) && arr != 0) {
+                    int scan = (cnt > 32) ? 32 : cnt;
+                    if (IsReadablePtr((uintptr_t)arr, (size_t)scan * sizeof(uint64_t))) {
+                        const uint64_t *ptrs = (const uint64_t*)(uintptr_t)arr;
+                        for (int i = 0; i < scan; i++) {
+                            uint64_t child = ptrs[i];
+                            uint32_t crc = 0;
+                            if (child != 0 &&
+                                SafeReadU32((uintptr_t)child + OFF_ACT_CRC, &crc) &&
+                                crc == CRC_TEAM_PRACTICE_FACILITY) {
+                                d->tpf_found = 1;
+                                SafeReadI32((uintptr_t)child + OFF_TPF_STATE_298, &d->tpf_state_298);
+                                SafeReadI32((uintptr_t)child + OFF_TPF_ENTER_310, &d->tpf_enter_310);
+                                SafeReadI32((uintptr_t)child + OFF_TPF_TYPE_488, &d->tpf_type_488);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    uintptr_t cd = GetCareerDataPtr();
+    if (cd != 0) {
+        uint8_t b = 0;
+        if (SafeReadU8(cd + OFF_CD_PRACTICE_AVAIL, &b)) d->practice_avail = (int)b;
+        SafeReadU32(cd + OFF_CD_PRACTICE_TYPE, &d->practice_type);
+        SafeReadU32(cd + OFF_CD_STORY_EVENT, &d->career_event);
+        uintptr_t sd = cd + OFF_CD_STORY_DATA;
+        if (SafeReadU8(sd + OFF_SD_IN_COLLEGE, &b)) d->in_college = (int)b;
+        if (SafeReadU8(sd + OFF_SD_IN_GLEAGUE, &b)) d->in_gleague = (int)b;
+        if (SafeReadU8(sd + OFF_SD_DRAFTED, &b)) d->drafted = (int)b;
+        if (SafeReadU8(sd + OFF_SD_PRELUDE_OVER, &b)) d->prelude_over = (int)b;
+        SafeReadU32(sd + OFF_SD_NEXT_STATE, &d->story_next_state);
+        if (SafeReadU8(sd + OFF_SD_COLLEGE_PRACTICE, &b)) d->college_practice_flag = (int)b;
+    }
+
+    int changed = (!s_init &&
+                   (d->tk_state != 0 || d->activated != 0 || d->online_err != 0 ||
+                    d->world_m_state != -1 || d->tpf_found != 0)) ||
+                  (s_init &&
+                   (d->tk_state != s_prev_tk ||
+                    d->activated != s_prev_act ||
+                    d->online_err != s_prev_err ||
+                    d->arena_id != s_prev_arena ||
+                    d->desired_loc != s_prev_desired ||
+                    d->world_m_state != s_prev_ms ||
+                    d->sub38_load_1e8 != s_prev_l1e8 ||
+                    d->tpf_state_298 != s_prev_tpf298 ||
+                    d->tpf_enter_310 != s_prev_tpf310));
+    s_init = 1;
+    s_prev_tk = d->tk_state;
+    s_prev_act = d->activated;
+    s_prev_err = d->online_err;
+    s_prev_arena = d->arena_id;
+    s_prev_desired = d->desired_loc;
+    s_prev_ms = d->world_m_state;
+    s_prev_l1e8 = d->sub38_load_1e8;
+    s_prev_tpf298 = d->tpf_state_298;
+    s_prev_tpf310 = d->tpf_enter_310;
+
+    if (changed) {
+        BridgeLog("TKWORLD: st=%d pct=%d%% arena=%d des=%d(has=%d) act=%d err=%d prof=%d ws=%d sub38=%d/%d tpf=(%d,%d,%d) next=0x%x colP=%d",
+                  (int)d->tk_state, d->load_pct, (int)d->arena_id, (int)d->desired_loc, (int)d->has_desired,
+                  (int)d->activated, (int)d->online_err, (int)d->online_profile_state,
+                  (int)d->world_m_state, (int)d->sub38_ready_1e0, (int)d->sub38_load_1e8,
+                  (int)d->tpf_state_298, (int)d->tpf_enter_310, (int)d->tpf_type_488,
+                  (unsigned)d->story_next_state, d->college_practice_flag);
+    }
+
+    if (d->tk_state == 3 && d->load_pct >= 96) {
+        ULONGLONG now = GetTickCount64();
+        if (s_stall96_start == 0) {
+            s_stall96_start = now;
+        } else if (!s_stall96_logged && (now - s_stall96_start) >= 2500ULL) {
+            s_stall96_logged = 1;
+            BridgeLog("WARN: TK_WORLD stalled >=96%%: st=%d pct=%d arena=%d des=%d(has=%d) act=%d err=%d prof=%d ws_ar=%d ws_m=%d mgr418=%d sub38=(ready=%d load=%d crc=0x%08X cnt=%d) tpf=(found=%d 298=%d 310=%d 488=%d) g3=(ptr=%d st=%d) g4=%d cd=(ev=0x%X avail=%d type=%u col=%d gl=%d dr=%d prel=%d next=0x%x colP=%d)",
+                      (int)d->tk_state, d->load_pct, (int)d->arena_id, (int)d->desired_loc, (int)d->has_desired,
+                      (int)d->activated, (int)d->online_err, (int)d->online_profile_state,
+                      (int)d->world_arena_id, (int)d->world_m_state, (int)d->mgr_sync_418,
+                      (int)d->sub38_ready_1e0, (int)d->sub38_load_1e8, (unsigned)d->sub38_start_crc, (int)d->child_count,
+                      d->tpf_found, (int)d->tpf_state_298, (int)d->tpf_enter_310, (int)d->tpf_type_488,
+                      d->gate3_ptr_nonzero, (int)d->gate3_state, (int)d->gate4_val,
+                      (unsigned)d->career_event, d->practice_avail, (unsigned)d->practice_type,
+                      d->in_college, d->in_gleague, d->drafted, d->prelude_over,
+                      (unsigned)d->story_next_state, d->college_practice_flag);
+        }
+    } else {
+        s_stall96_start = 0;
+        s_stall96_logged = 0;
+    }
 }
 
 static int SetOfflineSP(uint32_t amount, char *msg, size_t msg_sz) {
@@ -1108,6 +2365,18 @@ static int JsonGetI64(const char *json, const char *key, int64_t *out) {
     return 1;
 }
 
+static int JsonGetDouble(const char *json, const char *key, double *out) {
+    const char *v = FindJsonValue(json, key);
+    if (!v) return 0;
+    if (!isdigit((unsigned char)*v) && *v != '-' && *v != '+' && *v != '.') return 0;
+    errno = 0;
+    char *endptr = NULL;
+    double val = strtod(v, &endptr);
+    if (errno != 0 || endptr == v) return 0;
+    *out = val;
+    return 1;
+}
+
 static int JsonGetStr(const char *json, const char *key, char *out, size_t out_sz) {
     const char *v = FindJsonValue(json, key);
     if (!v || *v != '"') return 0;
@@ -1153,7 +2422,8 @@ static void SaveBridgeConfig(void) {
         "  \"freeze_vc\": %d,\n"
         "  \"freeze_vc_val\": %lld,\n"
         "  \"auto_max_badges\": %d,\n"
-        "  \"offline_store_purchase\": %d\n"
+        "  \"offline_store_purchase\": %d,\n"
+        "  \"offline_practice_fix\": %d\n"
         "}\n",
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
@@ -1162,7 +2432,8 @@ static void SaveBridgeConfig(void) {
         g_cfg.freeze_vc ? 1 : 0,
         (long long)g_cfg.freeze_vc_val,
         g_cfg.auto_max_badges ? 1 : 0,
-        g_cfg.offline_store_purchase ? 1 : 0
+        g_cfg.offline_store_purchase ? 1 : 0,
+        g_cfg.offline_practice_fix ? 1 : 0
     );
     fclose(f);
     MoveFileExA(tmp, g_cfg_path, MOVEFILE_REPLACE_EXISTING);
@@ -1183,6 +2454,7 @@ static void LoadBridgeConfig(void) {
     if (JsonGetI64(txt, "freeze_vc_val", &v) && v >= 0) g_cfg.freeze_vc_val = v;
     if (JsonGetI64(txt, "auto_max_badges", &v)) g_cfg.auto_max_badges = (v != 0);
     if (JsonGetI64(txt, "offline_store_purchase", &v)) g_cfg.offline_store_purchase = (v != 0);
+    if (JsonGetI64(txt, "offline_practice_fix", &v)) g_cfg.offline_practice_fix = (v != 0);
     free(txt);
 }
 
@@ -1218,6 +2490,7 @@ static void ProcessPendingCommand(void) {
         if (JsonGetI64(txt, "freeze_vc_val", &v) && v >= 0) g_cfg.freeze_vc_val = v;
         if (JsonGetI64(txt, "auto_max_badges", &v)) g_cfg.auto_max_badges = (v != 0);
         if (JsonGetI64(txt, "offline_store_purchase", &v)) g_cfg.offline_store_purchase = (v != 0);
+        if (JsonGetI64(txt, "offline_practice_fix", &v)) g_cfg.offline_practice_fix = (v != 0);
         SaveBridgeConfig();
         snprintf(msg, sizeof(msg), "Configuration updated");
     } else if (strcmp(action, "set_sp") == 0) {
@@ -1249,6 +2522,7 @@ static void ProcessPendingCommand(void) {
         g_cfg.cutscene_bridge = 1;
         g_cfg.bypass_validate_clothes = 1;
         g_cfg.offline_store_purchase = 1;
+        g_cfg.offline_practice_fix = 1;
         g_cfg.freeze_sp_val = 9999999U;
         g_cfg.freeze_vc_val = 9999999LL;
         ApplyValidateClothesBypass(1);
@@ -1275,6 +2549,35 @@ static void ProcessPendingCommand(void) {
         JsonGetI64(txt, "category", &cat);
         JsonGetI64(txt, "crc", &crc);
         AddPurchasedItemCrc((uint32_t)cat, (uint32_t)crc, msg, sizeof(msg));
+    } else if (strcmp(action, "tattoo_apply_pack") == 0) {
+        ApplyTattooPackCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "tattoo_clear") == 0) {
+        ClearTattoosCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "tattoo_inject") == 0) {
+        TattooSlotSpec spec;
+        int64_t zone = 0, id = 0, slot_idx = -1;
+        double x = 0.0, y = 0.0, scale = 0.25, sx = 0.0, sy = 0.0, rot = 0.0;
+        JsonGetI64(txt, "zone", &zone);
+        JsonGetI64(txt, "tattoo_id", &id);
+        JsonGetI64(txt, "slot", &slot_idx);
+        JsonGetDouble(txt, "x", &x);
+        JsonGetDouble(txt, "y", &y);
+        if (!JsonGetDouble(txt, "scale", &scale)) scale = 0.25;
+        sx = JsonGetDouble(txt, "sx", &sx) ? sx : scale;
+        sy = JsonGetDouble(txt, "sy", &sy) ? sy : scale;
+        JsonGetDouble(txt, "rotation", &rot);
+        spec.zone = (int)zone;
+        spec.id = (int)id;
+        spec.x = (float)x;
+        spec.y = (float)y;
+        spec.sx = (float)sx;
+        spec.sy = (float)sy;
+        spec.rot = (float)rot;
+        InjectTattooCommand(&spec, (int)slot_idx, msg, sizeof(msg));
+    } else if (strcmp(action, "tattoo_remove") == 0) {
+        int64_t slot_idx = -1;
+        JsonGetI64(txt, "slot", &slot_idx);
+        RemoveTattooCommand((int)slot_idx, msg, sizeof(msg));
     } else {
         snprintf(msg, sizeof(msg), "Unknown action: %s", action);
     }
@@ -1284,7 +2587,16 @@ static void ProcessPendingCommand(void) {
     free(txt);
 }
 
-static void WriteStateJson(void) {
+static void WriteStateJson(const TkWorldDiag *tk_in) {
+    TkWorldDiag empty_tk;
+    if (!tk_in) {
+        memset(&empty_tk, 0, sizeof(empty_tk));
+        tk_in = &empty_tk;
+    }
+    const TkWorldDiag *tk = tk_in;
+    int practice_fix_ok = (g_hook_netmode_ok && g_hook_tkworld_activate_ok &&
+                           g_hook_prelude_practice_ok && g_hook_story_practice_ok);
+
     int mode = GetRealGameMode();
     uintptr_t cd = GetCareerDataPtr();
     uintptr_t cur_obj = GetCareerCurrencyObjPtr();
@@ -1339,6 +2651,9 @@ static void WriteStateJson(void) {
         "  \"hook_cart_ok\": %s,\n"
         "  \"hook_anim_sync_ok\": %s,\n"
         "  \"hook_inv_reset_ok\": %s,\n"
+        "  \"hook_tattoo_provider_ok\": %s,\n"
+        "  \"hook_tattoo_live_ok\": %s,\n"
+        "  \"hook_practice_fix_ok\": %s,\n"
         "  \"sig_validate_clothes_ok\": %s,\n"
         "  \"validate_clothes_bypassed\": %s,\n"
         "  \"looyh_dinput8_chained\": %s,\n"
@@ -1355,6 +2670,14 @@ static void WriteStateJson(void) {
         "    \"saved_store_crcs\": %d,\n"
         "    \"saved_anim_crcs\": %d\n"
         "  },\n"
+        "  \"tattoos\": {\n"
+        "    \"count\": %d,\n"
+        "    \"max_slots\": %d,\n"
+        "    \"rts_ready\": %s,\n"
+        "    \"live_hits\": %lld,\n"
+        "    \"active_preset\": \"%s\",\n"
+        "    \"active_scope\": \"%s\"\n"
+        "  },\n"
         "  \"story\": {\n"
         "    \"valid\": %s,\n"
         "    \"prelude_over\": %u,\n"
@@ -1366,26 +2689,16 @@ static void WriteStateJson(void) {
         "    \"hits_director2\": %lld,\n"
         "    \"hits_timeline\": %lld,\n"
         "    \"last_cutscene_ra\": \"0x%llx\"\n"
-        "  },\n"
-        "  \"config\": {\n"
-        "    \"cutscene_bridge\": %d,\n"
-        "    \"bypass_validate_clothes\": %d,\n"
-        "    \"freeze_sp\": %d,\n"
-        "    \"freeze_sp_val\": %u,\n"
-        "    \"freeze_vc\": %d,\n"
-        "    \"freeze_vc_val\": %lld,\n"
-        "    \"auto_max_badges\": %d,\n"
-        "    \"offline_store_purchase\": %d\n"
-        "  },\n"
-        "  \"last_cmd_seq\": %lld,\n"
-        "  \"last_status\": \"%s\"\n"
-        "}\n",
+        "  },\n",
         (unsigned long)GetCurrentProcessId(),
         (unsigned long long)GetTickCount64(),
         g_hook_gamemode_ok ? "true" : "false",
         g_hook_cart_ok ? "true" : "false",
         g_hook_anim_sync_ok ? "true" : "false",
         g_hook_inv_reset_ok ? "true" : "false",
+        g_hook_tattoo_provider_ok ? "true" : "false",
+        g_hook_tattoo_live_ok ? "true" : "false",
+        practice_fix_ok ? "true" : "false",
         g_sig_validate_clothes_ok ? "true" : "false",
         g_validate_clothes_bypassed ? "true" : "false",
         g_looyh_dinput8_chained ? "true" : "false",
@@ -1406,6 +2719,12 @@ static void WriteStateJson(void) {
         (long long)g_last_purchase_vc,
         g_saved_store_crc_count,
         g_saved_anim_crc_count,
+        (int)InterlockedCompareExchange(&g_live_tattoo_count, 0, 0),
+        TATTOO_MAX_SLOTS,
+        g_tattoo_rts_ready ? "true" : "false",
+        (long long)g_tattoo_live_hits,
+        g_active_preset,
+        g_active_scope,
         story_valid ? "true" : "false",
         (unsigned)prelude_over,
         (unsigned)oncourt_scene,
@@ -1415,7 +2734,100 @@ static void WriteStateJson(void) {
         (long long)g_hits_story_env,
         (long long)g_hits_director2,
         (long long)g_hits_timeline,
-        (unsigned long long)g_last_cutscene_ra,
+        (unsigned long long)g_last_cutscene_ra
+    );
+
+    fprintf(f,
+        "  \"tkworld\": {\n"
+        "    \"hook_netmode_ok\": %s,\n"
+        "    \"hook_activate_ok\": %s,\n"
+        "    \"hook_prelude_ok\": %s,\n"
+        "    \"hook_story_ok\": %s,\n"
+        "    \"netmode_forced_offline\": %lld,\n"
+        "    \"practice_routes_fixed\": %lld,\n"
+        "    \"tk_state\": %d,\n"
+        "    \"load_pct\": %d,\n"
+        "    \"arena_id\": %d,\n"
+        "    \"desired_loc\": %d,\n"
+        "    \"has_desired\": %d,\n"
+        "    \"activated\": %d,\n"
+        "    \"online_err\": %d,\n"
+        "    \"online_profile_state\": %d,\n"
+        "    \"world_arena_id\": %d,\n"
+        "    \"world_m_state\": %d,\n"
+        "    \"mgr_sync_418\": %d,\n"
+        "    \"sub38_ready_1e0\": %d,\n"
+        "    \"sub38_load_1e8\": %d,\n"
+        "    \"sub38_start_crc\": \"0x%08x\",\n"
+        "    \"child_count\": %d,\n"
+        "    \"tpf_found\": %s,\n"
+        "    \"tpf_state_298\": %d,\n"
+        "    \"tpf_enter_310\": %d,\n"
+        "    \"tpf_type_488\": %d,\n"
+        "    \"gate3_ptr_nonzero\": %s,\n"
+        "    \"gate3_state\": %d,\n"
+        "    \"gate4_val\": %d,\n"
+        "    \"career_event\": \"0x%x\",\n"
+        "    \"practice_avail\": %d,\n"
+        "    \"practice_type\": %u,\n"
+        "    \"in_college\": %d,\n"
+        "    \"in_gleague\": %d,\n"
+        "    \"drafted\": %d,\n"
+        "    \"prelude_over\": %d,\n"
+        "    \"story_next_state\": \"0x%x\",\n"
+        "    \"college_practice_flag\": %d\n"
+        "  },\n"
+        "  \"config\": {\n"
+        "    \"cutscene_bridge\": %d,\n"
+        "    \"bypass_validate_clothes\": %d,\n"
+        "    \"freeze_sp\": %d,\n"
+        "    \"freeze_sp_val\": %u,\n"
+        "    \"freeze_vc\": %d,\n"
+        "    \"freeze_vc_val\": %lld,\n"
+        "    \"auto_max_badges\": %d,\n"
+        "    \"offline_store_purchase\": %d,\n"
+        "    \"offline_practice_fix\": %d\n"
+        "  },\n"
+        "  \"last_cmd_seq\": %lld,\n"
+        "  \"last_status\": \"%s\"\n"
+        "}\n",
+        g_hook_netmode_ok ? "true" : "false",
+        g_hook_tkworld_activate_ok ? "true" : "false",
+        g_hook_prelude_practice_ok ? "true" : "false",
+        g_hook_story_practice_ok ? "true" : "false",
+        (long long)g_tkworld_netmode_forced_offline,
+        (long long)g_practice_routes_fixed,
+        (int)tk->tk_state,
+        tk->load_pct,
+        (int)tk->arena_id,
+        (int)tk->desired_loc,
+        (int)tk->has_desired,
+        (int)tk->activated,
+        (int)tk->online_err,
+        (int)tk->online_profile_state,
+        (int)tk->world_arena_id,
+        (int)tk->world_m_state,
+        (int)tk->mgr_sync_418,
+        (int)tk->sub38_ready_1e0,
+        (int)tk->sub38_load_1e8,
+        (unsigned)tk->sub38_start_crc,
+        (int)tk->child_count,
+        tk->tpf_found ? "true" : "false",
+        (int)tk->tpf_state_298,
+        (int)tk->tpf_enter_310,
+        (int)tk->tpf_type_488,
+        tk->gate3_ptr_nonzero ? "true" : "false",
+        (int)tk->gate3_state,
+        (int)tk->gate4_val,
+        (unsigned)tk->career_event,
+        tk->practice_avail,
+        (unsigned)tk->practice_type,
+        tk->in_college,
+        tk->in_gleague,
+        tk->drafted,
+        tk->prelude_over,
+        (unsigned)tk->story_next_state,
+        tk->college_practice_flag,
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
         g_cfg.freeze_sp ? 1 : 0,
@@ -1424,6 +2836,7 @@ static void WriteStateJson(void) {
         (long long)g_cfg.freeze_vc_val,
         g_cfg.auto_max_badges ? 1 : 0,
         g_cfg.offline_store_purchase ? 1 : 0,
+        g_cfg.offline_practice_fix ? 1 : 0,
         (long long)g_last_cmd_seq,
         g_last_status
     );
@@ -1448,12 +2861,18 @@ static void InitPaths(void) {
     snprintf(g_state_tmp_path, sizeof(g_state_tmp_path), "%.450s\\state.json.tmp", g_bridge_dir);
     snprintf(g_inv_path, sizeof(g_inv_path), "%.450s\\offline_inventory.txt", g_bridge_dir);
     snprintf(g_anim_inv_path, sizeof(g_anim_inv_path), "%.450s\\offline_animations.txt", g_bridge_dir);
+    snprintf(g_tattoo_persist_path, sizeof(g_tattoo_persist_path), "%.450s\\offline_tattoos.txt", g_bridge_dir);
+    snprintf(g_tattoo_pack_cmd_path, sizeof(g_tattoo_pack_cmd_path), "%.450s\\tattoo_pack_cmd.txt", g_bridge_dir);
+    snprintf(g_tattoo_slots_path, sizeof(g_tattoo_slots_path), "%.450s\\tattoos_slots.json", g_bridge_dir);
+    snprintf(g_tattoo_slots_tmp_path, sizeof(g_tattoo_slots_tmp_path), "%.450s\\tattoos_slots.json.tmp", g_bridge_dir);
 }
 
 static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     (void)param;
     InitializeCriticalSection(&g_inv_cs);
     g_inv_cs_init = 1;
+    InitializeCriticalSection(&g_tat_cs);
+    g_tat_cs_init = 1;
     InitPaths();
     /* Start a clean session log */
     FILE *lf = fopen(g_log_path, "w");
@@ -1467,7 +2886,7 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
         snprintf(g_last_status, sizeof(g_last_status), "ImageBase mismatch (got 0x%llx, expected 0x%llx)",
                  (unsigned long long)image_base, (unsigned long long)EXPECTED_IMAGE_BASE);
         BridgeLog("ERROR: %s", g_last_status);
-        WriteStateJson();
+        WriteStateJson(NULL);
         return 1;
     }
 
@@ -1519,12 +2938,26 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_hook_cart_ok = InstallCartPurchaseHook();
     g_hook_anim_sync_ok = InstallAnimSyncHook();
     g_hook_inv_reset_ok = InstallInvResetHook();
+    InstallTattooHooks();
+    LoadOfflineTattoos();
+    g_hook_netmode_ok = InstallGetArenaNetModeHook();
+    g_hook_tkworld_activate_ok = InstallTkWorldActivateHook();
+    g_hook_prelude_practice_ok = InstallPreludePracticeHook();
+    g_hook_story_practice_ok = InstallStoryPracticeVtableHook();
 
-    if (g_hook_gamemode_ok && g_hook_cart_ok && g_hook_anim_sync_ok && g_hook_inv_reset_ok) {
-        snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene + Cart + Anim/Inv Persistence Hooks OK)");
+    int all_practice_ok = (g_hook_netmode_ok && g_hook_tkworld_activate_ok &&
+                           g_hook_prelude_practice_ok && g_hook_story_practice_ok);
+    if (g_hook_gamemode_ok && g_hook_cart_ok && g_hook_anim_sync_ok && g_hook_inv_reset_ok &&
+        g_hook_tattoo_provider_ok && g_hook_tattoo_live_ok && all_practice_ok) {
+        snprintf(g_last_status, sizeof(g_last_status),
+                 "Bridge active (Cutscene + Cart + Anim/Inv + Live Tattoo + Practice96 Hooks OK)");
     } else if (g_hook_gamemode_ok && g_hook_cart_ok) {
-        snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene + Cart OK; Anim=%d InvReset=%d)",
-                 g_hook_anim_sync_ok, g_hook_inv_reset_ok);
+        snprintf(g_last_status, sizeof(g_last_status),
+                 "Bridge active (Cutscene + Cart OK; Anim=%d InvReset=%d Tat=%d/%d Practice96=%d/%d/%d/%d)",
+                 g_hook_anim_sync_ok, g_hook_inv_reset_ok,
+                 g_hook_tattoo_provider_ok, g_hook_tattoo_live_ok,
+                 g_hook_netmode_ok, g_hook_tkworld_activate_ok,
+                 g_hook_prelude_practice_ok, g_hook_story_practice_ok);
     } else if (g_hook_gamemode_ok) {
         snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene Hook OK, Cart Hook failed)");
     } else {
@@ -1536,6 +2969,9 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
      * actually let Web Studio track seq cleanly on its side. */
     while (!InterlockedCompareExchange(&g_stop_requested, 0, 0)) {
         ProcessPendingCommand();
+        if (g_hook_tattoo_provider_ok) {
+            MaintainMyPlayerTattooLinks();
+        }
 
         if (g_cfg.offline_store_purchase &&
             g_saved_store_crc_count > 0 &&
@@ -1557,7 +2993,9 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
             SetBadgePointsSafe(max_cats, 40, dummy, sizeof(dummy));
         }
 
-        WriteStateJson();
+        TkWorldDiag tk_diag;
+        PollTkWorldDiagnostics(&tk_diag);
+        WriteStateJson(&tk_diag);
         Sleep(200);
     }
 

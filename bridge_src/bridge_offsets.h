@@ -120,16 +120,128 @@ static const uint8_t SIG_RESET_USER_INVENTORY[SIG_RESET_USER_INVENTORY_LEN] = {
 #define OFF_CD_BADGE_EXTRA      0x17a9c  /* uint16_t[9] */
 
 #define OFF_CD_STORY_DATA       0x2a930
+#define OFF_CD_PRACTICE_AVAIL   0x7ff8U  /* uint8_t */
+#define OFF_CD_PRACTICE_TYPE    0x7ffcU  /* uint32_t */
+#define OFF_CD_STORY_EVENT      0xea268U /* uint32_t */
+
+#define OFF_SD_IN_COLLEGE       0xbbU    /* uint8_t */
+#define OFF_SD_IN_GLEAGUE       0xbcU    /* uint8_t */
+#define OFF_SD_DRAFTED          0xc1U    /* uint8_t */
 #define OFF_SD_PRELUDE_OVER     0xc3     /* uint8_t */
+#define OFF_SD_NEXT_STATE       0x5d9cU  /* uint32_t: 0x2f = NBA Practice, 0x0f = Neighborhood */
 #define OFF_SD_ONCOURT_SCENE    0x5da4   /* uint32_t */
 #define OFF_SD_PREGAME_SCENE    0x5da8   /* uint32_t */
 #define OFF_SD_QUEUED_SCENE     0x5dac   /* uint32_t */
+#define OFF_SD_COLLEGE_PRACTICE 0x5f08U  /* uint8_t */
 #define STORY_SCENE_MAX_ID      0xe7b    /* 3707 */
 
 #define ADDR_USERDATA_MYPLAYER  0x145510d60ULL
 #define OFF_UD_EXTRA_BADGE_POOL 0x2822c  /* uint32_t bitfield bits 1..8 = pool */
 
 #define ADDR_TATTOO_BUFFER      0x143767b00ULL
+
+/* Live 3D Tattoo Compositor hooks, native helpers, and MyPLAYER offsets */
+#define ADDR_COMPOSITOR_USE_LIVE_SLOTS  0x140354560ULL
+#define SIG_COMPOSITOR_USE_LIVE_SLOTS_LEN 16
+static const uint8_t SIG_COMPOSITOR_USE_LIVE_SLOTS[SIG_COMPOSITOR_USE_LIVE_SLOTS_LEN] = {
+    0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x01, 0xFF,
+    0x90, 0x70, 0x01, 0x00, 0x00, 0xC1, 0xE8, 0x0E
+};
+
+#define ADDR_DEFAULT_PROVIDER_VT80      0x14034f0a0ULL
+#define SIG_DEFAULT_PROVIDER_VT80_LEN   16
+static const uint8_t SIG_DEFAULT_PROVIDER_VT80[SIG_DEFAULT_PROVIDER_VT80_LEN] = {
+    0x48, 0x85, 0xD2, 0x74, 0x1D, 0x48, 0x8B, 0x82,
+    0x98, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74
+};
+
+#define ADDR_CREATE_TATTOO_RTS          0x1408a91e0ULL
+#define SIG_CREATE_TATTOO_RTS_LEN       16
+static const uint8_t SIG_CREATE_TATTOO_RTS[SIG_CREATE_TATTOO_RTS_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+    0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x55
+};
+
+#define ADDR_TATTOO_CLEAR               0x140ec3d30ULL
+#define SIG_TATTOO_CLEAR_LEN            16
+static const uint8_t SIG_TATTOO_CLEAR[SIG_TATTOO_CLEAR_LEN] = {
+    0x4C, 0x8B, 0xD1, 0x48, 0x85, 0xC9, 0x0F, 0x84,
+    0xD2, 0x00, 0x00, 0x00, 0x81, 0x61, 0x18, 0x00
+};
+
+#define ADDR_TATTOO_GET_POS             0x140ec3e10ULL
+#define SIG_TATTOO_GET_POS_LEN          16
+static const uint8_t SIG_TATTOO_GET_POS[SIG_TATTOO_GET_POS_LEN] = {
+    0x48, 0x85, 0xC9, 0x74, 0x47, 0x0F, 0xB6, 0x41,
+    0x10, 0x66, 0x0F, 0x6E, 0xC0, 0x0F, 0x5B, 0xC0
+};
+
+#define ADDR_TATTOO_GET_ROT_DEG         0x140ec3ea0ULL
+#define SIG_TATTOO_GET_ROT_DEG_LEN      16
+static const uint8_t SIG_TATTOO_GET_ROT_DEG[SIG_TATTOO_GET_ROT_DEG_LEN] = {
+    0x48, 0x85, 0xC9, 0x74, 0x44, 0x0F, 0xB6, 0x41,
+    0x14, 0x0F, 0x57, 0xC0, 0x66, 0x0F, 0x6E, 0xC8
+};
+
+#define ADDR_TATTOO_GET_SCALE           0x140ec3ef0ULL
+#define SIG_TATTOO_GET_SCALE_LEN        16
+static const uint8_t SIG_TATTOO_GET_SCALE[SIG_TATTOO_GET_SCALE_LEN] = {
+    0x48, 0x85, 0xC9, 0x74, 0x3F, 0x0F, 0xB6, 0x41,
+    0x12, 0x66, 0x0F, 0x6E, 0xC0, 0x0F, 0x5B, 0xC0
+};
+
+#define ADDR_TATTOO_SET_POS             0x140ec3f40ULL
+#define SIG_TATTOO_SET_POS_LEN          16
+static const uint8_t SIG_TATTOO_SET_POS[SIG_TATTOO_SET_POS_LEN] = {
+    0x4C, 0x8B, 0xD1, 0x48, 0x85, 0xC9, 0x0F, 0x84,
+    0x8C, 0x00, 0x00, 0x00, 0xF3, 0x0F, 0x5C, 0x0D
+};
+
+#define ADDR_TATTOO_SET_ROT_DEG         0x140ec4040ULL
+#define SIG_TATTOO_SET_ROT_DEG_LEN      16
+static const uint8_t SIG_TATTOO_SET_ROT_DEG[SIG_TATTOO_SET_ROT_DEG_LEN] = {
+    0x4C, 0x8B, 0xD1, 0x48, 0x85, 0xC9, 0x74, 0x7A,
+    0xF3, 0x0F, 0x59, 0x0D, 0x84, 0xB7, 0x40, 0x01
+};
+
+#define ADDR_TATTOO_SET_SCALE           0x140ec40d0ULL
+#define SIG_TATTOO_SET_SCALE_LEN        16
+static const uint8_t SIG_TATTOO_SET_SCALE[SIG_TATTOO_SET_SCALE_LEN] = {
+    0x4C, 0x8B, 0xD1, 0x48, 0x85, 0xC9, 0x0F, 0x84,
+    0x8C, 0x00, 0x00, 0x00, 0xF3, 0x0F, 0x5C, 0x0D
+};
+
+#define ADDR_MARK_USERDATA_DIRTY        0x140af0db0ULL
+#define SIG_MARK_USERDATA_DIRTY_LEN     16
+static const uint8_t SIG_MARK_USERDATA_DIRTY[SIG_MARK_USERDATA_DIRTY_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
+    0xEC, 0x20, 0x8B, 0xDA, 0x48, 0x8B, 0xF9, 0xE8
+};
+
+#define ADDR_MYPLAYER_ACTIVE_FLAG       0x1459a95d0ULL  /* int32_t: != -1 when active */
+#define OFF_UD_SKINDATA_1               0x750U          /* 0x1455114b0 */
+#define OFF_UD_SKINDATA_2               0xf68U          /* 0x145511cc8 */
+#define OFF_SKINDATA_TATTOO_HEAD        0x600U          /* QWORD linked-list head */
+#define OFF_UD_TATTOO_SLOTS             0x12da0U        /* 0x145523b00 (TattooSlot[100]) */
+#define TATTOO_MAX_SLOTS                100
+#define TATTOO_SLOT_STRIDE              0x20U
+#define TATTOO_MAX_ID                   1163
+
+#define ADDR_DEFAULT_PROVIDER_OBJ       0x143222aa8ULL  /* writable .data vtable ptr */
+#define ADDR_DEFAULT_PROVIDER_VTABLE    0x1422ce460ULL  /* 17 QWORD slots [0..16] */
+#define ADDR_GLOBAL_TATTOO_PROVIDER     0x1432247a0ULL
+#define ADDR_PARLOR_ACTIVE_FLAG         0x143767a90ULL
+#define ADDR_PARLOR_RT_HEADNECK         0x143767a98ULL
+#define ADDR_PARLOR_RT_ARMS             0x143767aa8ULL
+#define ADDR_PARLOR_RT_CHEST            0x143767ab8ULL
+#define ADDR_PARLOR_RT_LEGS             0x143767ac8ULL
+#define ADDR_PARLOR_USERDATA_OVERRIDE   0x143767ae0ULL
+
+#define VTABLE_COMP_HEADNECK            0x1422cd260ULL  /* count@+0x350, ri@+0xfd8 */
+#define VTABLE_COMP_ARMS                0x1422cdb18ULL  /* count@+0x104, ri@+0xe90 */
+#define VTABLE_COMP_CHEST               0x1422cdec0ULL  /* count@+0x104, ri@+0xe90 */
+#define VTABLE_COMP_LEGS                0x1422ce268ULL  /* count@+0x104, ri@+0xe90 */
+#define OFF_PLAYER_RI_SKINDATA          0x98U
 
 /* Online Store & Cart globals/offsets */
 #define ADDR_CART_COUNT             0x1463aa428ULL  /* int32_t */
@@ -160,6 +272,77 @@ static const uint8_t SIG_RESET_USER_INVENTORY[SIG_RESET_USER_INVENTORY_LEN] = {
 #define OFF_STORE_ITEM_OWNED_FLAGS  0x190  /* uint32_t: bits 25..31 = owned_count */
 #define ADDR_STORE_ITEM_COUNT       0x145112c68ULL  /* int32_t */
 #define ADDR_PTR_USER_INVENTORY     0x145112c58ULL  /* vector: +0x00 int32 count, +0x08 void** data */
+
+/* TK_WORLD & Offline Practice hooks, helpers, and diagnostics */
+#define ADDR_GET_ARENA_NET_MODE         0x14167af00ULL
+#define SIG_GET_ARENA_NET_MODE_LEN      16
+static const uint8_t SIG_GET_ARENA_NET_MODE[SIG_GET_ARENA_NET_MODE_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x81,
+    0xEC, 0xE0, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xDA
+};
+
+#define ADDR_TKWORLD_ACTIVATE_MENU      0x1417020f0ULL
+#define SIG_TKWORLD_ACTIVATE_MENU_LEN   18
+static const uint8_t SIG_TKWORLD_ACTIVATE_MENU[SIG_TKWORLD_ACTIVATE_MENU_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
+    0xEC, 0x60, 0x33, 0xFF, 0x89, 0x3D, 0x82, 0x88,
+    0x87, 0x02
+};
+
+#define ADDR_PRELUDE_GO_TO_PRACTICE     0x1405c17c0ULL
+#define SIG_PRELUDE_GO_TO_PRACTICE_LEN  17
+static const uint8_t SIG_PRELUDE_GO_TO_PRACTICE[SIG_PRELUDE_GO_TO_PRACTICE_LEN] = {
+    0x48, 0x83, 0xEC, 0x48, 0xE8, 0x17, 0x16, 0xC0,
+    0x00, 0x48, 0x8B, 0xC8, 0xE8, 0xAF, 0x70, 0xC1,
+    0x00
+};
+
+#define ADDR_STORY_GOTO_PRACTICE        0x140a4ac90ULL
+#define SIG_STORY_GOTO_PRACTICE_LEN     15
+static const uint8_t SIG_STORY_GOTO_PRACTICE[SIG_STORY_GOTO_PRACTICE_LEN] = {
+    0x48, 0x83, 0xEC, 0x28, 0x33, 0xC9, 0xE8, 0x05,
+    0xCF, 0xCB, 0x00, 0x85, 0xC0, 0x75, 0x30
+};
+#define ADDR_STORY_GOTO_PRACTICE_VSLOT  0x142581cd8ULL
+
+#define ADDR_GET_STORY_DATA             0x1411c2de0ULL
+#define ADDR_GET_STORY_PHASE            0x1411d8880ULL
+
+#define ADDR_TKWORLD_DESIRED_LOC        0x143f7a4c0ULL  /* int32_t */
+#define ADDR_TKWORLD_STATE              0x143f7a4d0ULL  /* int32_t: 3=loading/96%, 4=fade-out, 5=active */
+#define ADDR_TKWORLD_ACTIVATED          0x143f7a4d4ULL  /* int32_t */
+#define ADDR_TKWORLD_ONLINE_ERR         0x143f7a4e8ULL  /* int32_t */
+#define ADDR_TKWORLD_LOAD_PROGRESS      0x143f7a5e8ULL  /* float 0.0..1.0 */
+#define ADDR_TKWORLD_ARENA_ID           0x143f7a5ecULL  /* int32_t; 8 = TEAM_PRACTICE_FACILITY */
+#define ADDR_TKWORLD_FLAG_984           0x143f7a984ULL  /* int32_t */
+#define ADDR_TKWORLD_FORCE_LOC1_FLAG    0x14539e824ULL  /* int32_t read by 0x140850bb0 */
+#define ADDR_TKWORLD_HAS_DESIRED_LOC    0x14676dcf0ULL  /* int32_t */
+#define ADDR_PTR_TKWORLD                0x14676dd98ULL  /* WORLD_SESSION* */
+#define ADDR_PTR_TKWORLD_MGR            0x14676dda0ULL  /* TKWORLD_MGR* */
+#define ADDR_PTR_ONLINE_PROFILE         0x14625fc28ULL  /* ONLINE_PROFILE* */
+#define ADDR_TKWORLD_GATE3_PTR          0x14527d518ULL  /* uint64_t */
+#define ADDR_TKWORLD_GATE3_STATE        0x14527d520ULL  /* int32_t */
+#define ADDR_TKWORLD_GATE4_VAL          0x143f592a0ULL  /* int32_t */
+
+#define ARENA_ID_TEAM_PRACTICE          8
+#define CRC_TEAM_PRACTICE_FACILITY      0x34e39459U
+
+#define OFF_WS_ARENA_ID                 0x8U
+#define OFF_WS_SUB38                    0x38U
+#define OFF_WS_MSTATE                   0x1fd8U
+#define OFF_TKMGR_SYNC_418              0x418U
+#define OFF_PROFILE_SIGNIN_STATE        0x58U
+
+#define OFF_SUB38_READY_1E0             0x1e0U
+#define OFF_SUB38_LOAD_1E8              0x1e8U
+#define OFF_SUB38_CHILD_COUNT           0x218U
+#define OFF_SUB38_CHILD_ARR             0x220U
+#define OFF_SUB38_START_CRC             0x26cU
+
+#define OFF_ACT_CRC                     0x28U
+#define OFF_TPF_STATE_298               0x298U
+#define OFF_TPF_ENTER_310               0x310U
+#define OFF_TPF_TYPE_488                0x488U
 
 /* Game modes */
 #define GAMEMODE_FRANCHISE      1
