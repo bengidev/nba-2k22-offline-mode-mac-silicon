@@ -340,9 +340,80 @@ static const uint8_t SIG_STORY_GOTO_PRACTICE[SIG_STORY_GOTO_PRACTICE_LEN] = {
 #define OFF_SUB38_START_CRC             0x26cU
 
 #define OFF_ACT_CRC                     0x28U
+#define OFF_ACT_NAME                    0x2cU
+#define OFF_ACT_PRELOAD_FLAG            0x208U
 #define OFF_TPF_STATE_298               0x298U
 #define OFF_TPF_ENTER_310               0x310U
 #define OFF_TPF_TYPE_488                0x488U
+
+/* WORLD_SESSION::IsLoadFinished (m_state == 7) diagnostic hook & struct offsets */
+#define ADDR_WS_IS_LOAD_FINISHED        0x1416a17c0ULL
+#define SIG_WS_IS_LOAD_FINISHED_LEN     15
+static const uint8_t SIG_WS_IS_LOAD_FINISHED[SIG_WS_IS_LOAD_FINISHED_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18
+};
+
+#define ADDR_PC_IS_LOADING              0x140c00f20ULL
+#define SIG_PC_IS_LOADING_LEN           12
+static const uint8_t SIG_PC_IS_LOADING[SIG_PC_IS_LOADING_LEN] = {
+    0x48, 0x83, 0xEC, 0x28, 0x48, 0x8B, 0x49, 0x10,
+    0x48, 0x85, 0xC9, 0x74
+};
+
+#define ADDR_PLAYER_IS_READY            0x141674520ULL
+#define SIG_PLAYER_IS_READY_LEN         12
+static const uint8_t SIG_PLAYER_IS_READY[SIG_PLAYER_IS_READY_LEN] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
+    0xD9, 0x48, 0x8B, 0x89
+};
+
+#define ADDR_SUB38_IS_LOADED            0x141691330ULL
+#define SIG_SUB38_IS_LOADED_LEN         12
+static const uint8_t SIG_SUB38_IS_LOADED[SIG_SUB38_IS_LOADED_LEN] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
+    0xD9, 0x48, 0x8B, 0x89
+};
+
+#define OFF_WS_PLAYER_MGR               0x18U
+#define OFF_WS_SUB60                    0x60U
+#define OFF_PM_LOCAL_PLAYER             0xd8U
+#define OFF_LP_PLAYER_CONTAINER         0x446c0U
+#define OFF_LP_APPEARANCE_DIRTY         0x44b85U
+#define OFF_PC_CHAR_INSTANCE            0x10U
+
+#define OFF_LOADER_STATE                0x08U
+#define OFF_LOADER_TOTAL                0x18U
+#define OFF_LOADER_DONE                 0x1cU
+#define OFF_LOADER_FAILED               0x20U
+#define OFF_LOADER_CUR_ITEM             0x28U
+#define OFF_LOADER_STATUS_64            0x64U
+#define OFF_LOADER_STARTED_98           0x98U
+#define OFF_LOADITEM_STATUS             0x14U
+
+#define OFF_SUB38_LOADER_1C0            0x1c0U
+#define OFF_SUB38_LOADER_258            0x258U
+
+/* Content season clamp & ACTIVITY2 child probe offsets */
+#define ADDR_GET_CONTENT_SEASON         0x14041f620ULL
+#define ADDR_GET_TIME_SINGLETON         0x141e50a50ULL
+#define ADDR_SEASON_TABLE               0x144f0b070ULL  /* 10 entries, stride 0x18 (int64 ts, int32 valid_flag) */
+#define SIG_GET_CONTENT_SEASON_LEN      17
+static const uint8_t SIG_GET_CONTENT_SEASON[SIG_GET_CONTENT_SEASON_LEN] = {
+    0x48, 0x83, 0xEC, 0x28, 0xE8, 0x27, 0x14, 0xA3,
+    0x01, 0x48, 0x8B, 0xC8, 0x48, 0x8D, 0x54, 0x24,
+    0x30
+};
+#define OFFLINE_MAX_SAFE_SEASON         7
+#define OFFLINE_SAFE_SEASON             1
+
+#define VTABLE_ACTIVITY2_ARENA          0x142ca2b70ULL
+#define VTABLE_ACTIVITY2_TPF            0x142ca3bb8ULL
+#define OFF_ARENA_STAGE_NAME            0x29cU
+#define OFF_ARENA_STAGE_STATE           0x3c0U
+#define OFF_ARENA_STAGE_READY           0x5910U
+#define OFF_TPF_NPC_COUNT_388           0x388U
+#define OFF_TPF_NPC_COUNT_408           0x408U
 
 /* Game modes */
 #define GAMEMODE_FRANCHISE      1

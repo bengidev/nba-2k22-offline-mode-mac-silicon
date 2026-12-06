@@ -35,6 +35,10 @@ verify: $(OUT)
 	$(OBJDUMP) -d "$(OUTQ)" | grep -A 45 "Hook_PreludeLanding_GoToPractice"
 	@echo "=== Disassembly of Hook_Story_GoToPractice ==="
 	$(OBJDUMP) -d "$(OUTQ)" | grep -A 45 "Hook_Story_GoToPractice"
+	@echo "=== Disassembly of Hook_WS_IsLoadFinished ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 45 "Hook_WS_IsLoadFinished"
+	@echo "=== Disassembly of Hook_GetContentSeasonNumber ==="
+	$(OBJDUMP) -d "$(OUTQ)" | grep -A 45 "Hook_GetContentSeasonNumber"
 
 clean:
 	rm -f "$(OUTQ)"

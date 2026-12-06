@@ -41,6 +41,8 @@ static int g_hook_netmode_ok = 0;
 static int g_hook_tkworld_activate_ok = 0;
 static int g_hook_prelude_practice_ok = 0;
 static int g_hook_story_practice_ok = 0;
+static int g_hook_ws_load_ok = 0;
+static int g_hook_season_clamp_ok = 0;
 static int g_looyh_dinput8_chained = 0;
 static int g_looyh_d3d11_present = 0;
 static int g_nba2k_hook_loaded = 0;
@@ -78,6 +80,9 @@ static volatile LONG g_practice_req_pending = 0;
 static volatile LONG64 g_practice_req_tick = 0;
 static volatile LONG g_netmode_logged_mask = 0;
 static volatile LONG g_netmode_logged_other = 0;
+static volatile LONG g_season_last_orig = 0;
+static volatile LONG64 g_season_clamped_count = 0;
+static volatile LONG g_season_clamp_logged = 0;
 
 #define MAX_SAVED_STORE_CRCS 2048
 #define MAX_SAVED_ANIM_CRCS  2048
@@ -1609,6 +1614,17 @@ typedef uint32_t* (*FnGetArenaNetMode)(void *self, uint32_t *out, int arena_id);
 typedef void      (*FnTkWorldActivateMenu)(void);
 typedef uint64_t  (*FnPreludeGoToPractice)(void);
 typedef uint64_t  (*FnStoryGoToPractice)(void *a1, void *a2, void *a3, void *a4);
+typedef int       (*FnWsIsLoadFinished)(void *ws);
+typedef int       (*FnSub60GetState)(void *sub60);
+typedef int       (*FnPcIsLoading)(void *pc);
+typedef int       (*FnPlayerIsReady)(void *lp);
+typedef int       (*FnSub38IsLoaded)(void *sub38, int only_258);
+typedef uint32_t* (*FnCiGetStateCrc)(void *ci, uint32_t *out, int flag);
+typedef const char* (*FnLoadItemGetName)(void *item);
+typedef uint32_t* (*FnLoadItemGetFileCrc)(void *item, uint32_t *out_crc);
+typedef int       (*FnGetContentSeason)(void);
+typedef int       (*FnLoaderIsDone)(void *loader);
+typedef int       (*FnActivityIsLoaded)(void *act);
 
 static FnGetArenaNetMode     g_orig_get_arena_net_mode = NULL;
 static void                 *g_netmode_trampoline = NULL;
@@ -1617,6 +1633,48 @@ static void                 *g_tkworld_activate_trampoline = NULL;
 static FnPreludeGoToPractice g_orig_prelude_go_to_practice = NULL;
 static void                 *g_prelude_practice_trampoline = NULL;
 static FnStoryGoToPractice   g_orig_story_go_to_practice = NULL;
+static FnWsIsLoadFinished    g_orig_ws_is_load_finished = NULL;
+static void                 *g_ws_load_trampoline = NULL;
+static FnGetContentSeason    g_orig_get_content_season = NULL;
+static void                 *g_season_trampoline = NULL;
+
+typedef struct WsM7Diag {
+    int      valid;
+    int      last_ret;
+    int      sub60_ret;
+    int32_t  sub60_state;
+    int32_t  sub60_done;
+    int32_t  sub60_total;
+    int32_t  sub60_failed;
+    int32_t  sub60_cur_status;
+    uint32_t sub60_cur_file_crc;
+    char     sub60_cur_name[64];
+    int32_t  myplayer_active;
+    int      pm_ok;
+    int      lp_ok;
+    int      pc_ok;
+    int      ci_ok;
+    int      ci_loading;
+    uint32_t ci_state_crc;
+    int      lp_dirty;
+    int      lp_ready_fn;
+    int      sub38_ret;
+    int32_t  s258_started;
+    int32_t  s258_status;
+    int32_t  s258_done;
+    int32_t  s258_total;
+    int32_t  s258_failed;
+    int32_t  s1c0_started;
+    int32_t  s1c0_status;
+    int32_t  s1c0_done;
+    int32_t  s1c0_total;
+    int32_t  s1c0_failed;
+    int      stuck_child_count;
+    uint32_t first_stuck_child_crc;
+    char     first_stuck_child_name[64];
+} WsM7Diag;
+
+static WsM7Diag g_ws_m7_diag;
 
 typedef struct TkWorldDiag {
     int32_t  tk_state;
@@ -1999,6 +2057,462 @@ static int InstallStoryPracticeVtableHook(void) {
     return 1;
 }
 
+/* Force offline/post-live content season into [1..7] so stages with missing _s08.._s10 assets fall back to Season 1. */
+__attribute__((noinline))
+static int Hook_GetContentSeasonNumber(void) {
+    int orig = g_orig_get_content_season();
+    InterlockedExchange(&g_season_last_orig, (LONG)orig);
+    if (g_cfg.offline_practice_fix && (orig < 1 || orig > OFFLINE_MAX_SAFE_SEASON)) {
+        InterlockedIncrement64(&g_season_clamped_count);
+        if (InterlockedCompareExchange(&g_season_clamp_logged, 1, 0) == 0) {
+            int64_t s0_ts = 0, s7_ts = 0, s9_ts = 0;
+            int32_t s0_fl = 0, s7_fl = 0, s9_fl = 0;
+            SafeReadU64(ADDR_SEASON_TABLE + 0U * 0x18U, (uint64_t*)&s0_ts);
+            SafeReadI32(ADDR_SEASON_TABLE + 0U * 0x18U + 8U, &s0_fl);
+            SafeReadU64(ADDR_SEASON_TABLE + 7U * 0x18U, (uint64_t*)&s7_ts);
+            SafeReadI32(ADDR_SEASON_TABLE + 7U * 0x18U + 8U, &s7_fl);
+            SafeReadU64(ADDR_SEASON_TABLE + 9U * 0x18U, (uint64_t*)&s9_ts);
+            SafeReadI32(ADDR_SEASON_TABLE + 9U * 0x18U + 8U, &s9_fl);
+            BridgeLog("INFO: GetContentSeasonNumber clamped offline season (%d -> %d) [tbl s1=(%lld,%d) s8=(%lld,%d) s10=(%lld,%d)]",
+                      orig, OFFLINE_SAFE_SEASON,
+                      (long long)s0_ts, (int)s0_fl,
+                      (long long)s7_ts, (int)s7_fl,
+                      (long long)s9_ts, (int)s9_fl);
+        }
+        return OFFLINE_SAFE_SEASON;
+    }
+    return orig;
+}
+
+static int InstallGetContentSeasonHook(void) {
+    if (!VerifySignature("GetContentSeasonNumber", ADDR_GET_CONTENT_SEASON,
+                         SIG_GET_CONTENT_SEASON, SIG_GET_CONTENT_SEASON_LEN)) {
+        return 0;
+    }
+    uint8_t *tramp = (uint8_t*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!tramp) {
+        BridgeLog("ERROR: VirtualAlloc failed for GetContentSeasonNumber trampoline (%lu)", GetLastError());
+        return 0;
+    }
+    /* Relocate sub rsp, 0x28 + call 0x141e50a50 + mov rcx, rax + lea rdx, [rsp+0x30] (17B):
+     * 48 83 EC 28                     sub rsp, 0x28
+     * 48 B8 <ADDR_GET_TIME_SINGLETON> movabs rax, 0x141e50a50
+     * FF D0                           call rax
+     * 48 8B C8                        mov rcx, rax
+     * 48 8D 54 24 30                  lea rdx, [rsp+0x30]
+     * FF 25 00 00 00 00 <ret>         jmp 0x14041f631
+     */
+    size_t pos = 0;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x83; tramp[pos++] = 0xEC; tramp[pos++] = 0x28;
+    tramp[pos++] = 0x48; tramp[pos++] = 0xB8;
+    uint64_t time_fn_va = (uint64_t)ADDR_GET_TIME_SINGLETON;
+    memcpy(&tramp[pos], &time_fn_va, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    tramp[pos++] = 0xFF; tramp[pos++] = 0xD0;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x8B; tramp[pos++] = 0xC8;
+    tramp[pos++] = 0x48; tramp[pos++] = 0x8D; tramp[pos++] = 0x54; tramp[pos++] = 0x24; tramp[pos++] = 0x30;
+    tramp[pos++] = 0xFF; tramp[pos++] = 0x25;
+    tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00; tramp[pos++] = 0x00;
+    uint64_t ret_addr = (uint64_t)(ADDR_GET_CONTENT_SEASON + SIG_GET_CONTENT_SEASON_LEN);
+    memcpy(&tramp[pos], &ret_addr, sizeof(uint64_t));
+    pos += sizeof(uint64_t);
+    FlushInstructionCache(GetCurrentProcess(), tramp, 64);
+
+    if (!WriteAbsoluteJumpPatch("GetContentSeasonNumber", ADDR_GET_CONTENT_SEASON,
+                                SIG_GET_CONTENT_SEASON_LEN,
+                                (const void*)&Hook_GetContentSeasonNumber)) {
+        VirtualFree(tramp, 0, MEM_RELEASE);
+        return 0;
+    }
+    g_season_trampoline = tramp;
+    g_orig_get_content_season = (FnGetContentSeason)(void*)tramp;
+    BridgeLog("OK: Hooked GetContentSeasonNumber (0x%llx) -> %p (tramp=%p, len=%zu)",
+              (unsigned long long)ADDR_GET_CONTENT_SEASON,
+              (void*)&Hook_GetContentSeasonNumber, tramp, pos);
+    return 1;
+}
+
+static void SafeCopyAscii(uintptr_t ptr, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    dst[0] = '\0';
+    if (ptr < 0x10000ULL) return;
+    size_t i = 0;
+    while (i + 1 < dst_sz) {
+        if (!IsReadablePtr(ptr + i, 1)) break;
+        unsigned char c = *(const volatile unsigned char*)(ptr + i);
+        if (c == '\0') break;
+        if (c < 0x20U || c >= 0x7FU || c == '"' || c == '\\') {
+            dst[i] = '_';
+        } else {
+            dst[i] = (char)c;
+        }
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void ReadLoaderItemInfo(uint64_t item_ptr, int32_t *out_status, uint32_t *out_file_crc,
+                               char *out_name, size_t name_sz) {
+    if (out_status) *out_status = -1;
+    if (out_file_crc) *out_file_crc = 0;
+    if (out_name && name_sz > 0) out_name[0] = '\0';
+    if (item_ptr < 0x10000ULL || !IsReadablePtr((uintptr_t)item_ptr, 0x20U)) return;
+
+    if (out_status) {
+        SafeReadI32((uintptr_t)item_ptr + OFF_LOADITEM_STATUS, out_status);
+    }
+    uint64_t vt = 0;
+    if (!SafeReadU64((uintptr_t)item_ptr, &vt) || vt < 0x10000ULL ||
+        !IsReadablePtr((uintptr_t)vt, 0x88U)) {
+        return;
+    }
+    if (out_name && name_sz > 0) {
+        uint64_t fn_name_addr = *(const volatile uint64_t*)(uintptr_t)(vt + 0x80U);
+        if (fn_name_addr >= 0x10000ULL && IsReadablePtr((uintptr_t)fn_name_addr, 4)) {
+            const char *name = ((FnLoadItemGetName)(uintptr_t)fn_name_addr)((void*)(uintptr_t)item_ptr);
+            SafeCopyAscii((uintptr_t)name, out_name, name_sz);
+        }
+    }
+    if (out_file_crc) {
+        uint64_t fn_crc_addr = *(const volatile uint64_t*)(uintptr_t)(vt + 0x78U);
+        if (fn_crc_addr >= 0x10000ULL && IsReadablePtr((uintptr_t)fn_crc_addr, 4)) {
+            uint32_t tmp_crc = 0;
+            uint32_t *res_crc = ((FnLoadItemGetFileCrc)(uintptr_t)fn_crc_addr)(
+                (void*)(uintptr_t)item_ptr, &tmp_crc);
+            *out_file_crc = (res_crc && IsReadablePtr((uintptr_t)res_crc, sizeof(uint32_t)))
+                ? *res_crc : tmp_crc;
+        }
+    }
+}
+
+static void ProbeLoaderSummary(uint64_t loader, int has_started98, int32_t *out_started,
+                               int32_t *out_state, int32_t *out_status64,
+                               int32_t *out_done, int32_t *out_total, int32_t *out_failed,
+                               int32_t *out_cur_status, uint32_t *out_cur_crc,
+                               char *out_cur_name, size_t cur_name_sz) {
+    if (out_started) *out_started = -1;
+    if (out_state) *out_state = -1;
+    if (out_status64) *out_status64 = -1;
+    if (out_done) *out_done = -1;
+    if (out_total) *out_total = -1;
+    if (out_failed) *out_failed = -1;
+    if (out_cur_status) *out_cur_status = -1;
+    if (out_cur_crc) *out_cur_crc = 0;
+    if (out_cur_name && cur_name_sz > 0) out_cur_name[0] = '\0';
+    if (loader < 0x10000ULL || !IsReadablePtr((uintptr_t)loader, has_started98 ? 0xa0U : 0x38U)) {
+        return;
+    }
+
+    int32_t total = 0, done = 0;
+    if (out_state) SafeReadI32((uintptr_t)loader + OFF_LOADER_STATE, out_state);
+    if (SafeReadI32((uintptr_t)loader + OFF_LOADER_TOTAL, &total) && out_total) *out_total = total;
+    if (SafeReadI32((uintptr_t)loader + OFF_LOADER_DONE, &done) && out_done) *out_done = done;
+    if (out_failed) SafeReadI32((uintptr_t)loader + OFF_LOADER_FAILED, out_failed);
+    if (has_started98) {
+        if (out_started) SafeReadI32((uintptr_t)loader + OFF_LOADER_STARTED_98, out_started);
+        if (out_status64) SafeReadI32((uintptr_t)loader + OFF_LOADER_STATUS_64, out_status64);
+    }
+
+    uint64_t item = 0;
+    SafeReadU64((uintptr_t)loader + OFF_LOADER_CUR_ITEM, &item);
+    if (item == 0 && !has_started98) {
+        SafeReadU64((uintptr_t)loader + 0x30U, &item);
+    }
+    if (item == 0 && total > 0 && done >= 0 && done < total) {
+        uint64_t items_arr = 0;
+        if (SafeReadU64((uintptr_t)loader + 0x10U, &items_arr) && items_arr >= 0x10000ULL &&
+            IsReadablePtr((uintptr_t)items_arr + (size_t)done * sizeof(uint64_t), sizeof(uint64_t))) {
+            SafeReadU64((uintptr_t)items_arr + (size_t)done * sizeof(uint64_t), &item);
+        }
+    }
+    ReadLoaderItemInfo(item, out_cur_status, out_cur_crc, out_cur_name, cur_name_sz);
+}
+
+__attribute__((noinline))
+static int Hook_WS_IsLoadFinished(void *ws) {
+    int ret = g_orig_ws_is_load_finished(ws);
+
+    static ULONGLONG s_m7_start = 0;
+    static int s_m7_log_stage = 0;
+    static int s_logged_ok = 0;
+
+    if (ret != 0) {
+        if (!s_logged_ok) {
+            s_logged_ok = 1;
+            int32_t m_state = -1;
+            if (ws) SafeReadI32((uintptr_t)ws + OFF_WS_MSTATE, &m_state);
+            BridgeLog("OK: WS::IsLoadFinished returned %d (ws_m=%d)", ret, (int)m_state);
+        }
+        s_m7_start = 0;
+        s_m7_log_stage = 0;
+        g_ws_m7_diag.last_ret = ret;
+        return ret;
+    }
+
+    s_logged_ok = 0;
+    int32_t m_state = -1;
+    if (ws) SafeReadI32((uintptr_t)ws + OFF_WS_MSTATE, &m_state);
+    if (m_state != 7) {
+        s_m7_start = 0;
+        s_m7_log_stage = 0;
+        return ret;
+    }
+
+    ULONGLONG now = GetTickCount64();
+    if (s_m7_start == 0) {
+        s_m7_start = now;
+    }
+    ULONGLONG elapsed = now - s_m7_start;
+    int should_probe = 0;
+    if (s_m7_log_stage == 0 && elapsed >= 5000ULL) {
+        s_m7_log_stage = 1;
+        should_probe = 1;
+    } else if (s_m7_log_stage == 1 && elapsed >= 12000ULL) {
+        s_m7_log_stage = 2;
+        should_probe = 1;
+    }
+    if (!should_probe) {
+        return ret;
+    }
+
+    WsM7Diag m;
+    memset(&m, 0, sizeof(m));
+    m.valid = 1;
+    m.last_ret = 0;
+    m.sub60_ret = -1;
+    m.sub60_state = -1;
+    m.sub60_done = -1;
+    m.sub60_total = -1;
+    m.sub60_failed = -1;
+    m.sub60_cur_status = -1;
+    m.myplayer_active = -1;
+    m.ci_loading = -1;
+    m.lp_dirty = -1;
+    m.lp_ready_fn = -1;
+    m.sub38_ret = -1;
+    m.s258_started = -1;
+    m.s258_status = -1;
+    m.s258_done = -1;
+    m.s258_total = -1;
+    m.s258_failed = -1;
+    m.s1c0_started = -1;
+    m.s1c0_status = -1;
+    m.s1c0_done = -1;
+    m.s1c0_total = -1;
+    m.s1c0_failed = -1;
+
+    /* Probe A: sub60 loader */
+    uint64_t sub60 = 0;
+    if (ws && SafeReadU64((uintptr_t)ws + OFF_WS_SUB60, &sub60) && sub60 >= 0x10000ULL) {
+        uint64_t vt = 0;
+        if (SafeReadU64((uintptr_t)sub60, &vt) && vt >= 0x10000ULL &&
+            IsReadablePtr((uintptr_t)vt, 0x90U)) {
+            uint64_t fn_addr = *(const volatile uint64_t*)(uintptr_t)(vt + 0x88U);
+            if (fn_addr >= 0x10000ULL && IsReadablePtr((uintptr_t)fn_addr, 4)) {
+                m.sub60_ret = ((FnSub60GetState)(uintptr_t)fn_addr)((void*)(uintptr_t)sub60);
+            }
+        }
+        ProbeLoaderSummary(sub60, 0, NULL, &m.sub60_state, NULL,
+                           &m.sub60_done, &m.sub60_total, &m.sub60_failed,
+                           &m.sub60_cur_status, &m.sub60_cur_file_crc,
+                           m.sub60_cur_name, sizeof(m.sub60_cur_name));
+    }
+
+    /* Probe B: local_player / PlayerContainer / CharacterInstance */
+    SafeReadI32(ADDR_MYPLAYER_ACTIVE_FLAG, &m.myplayer_active);
+    uint64_t pm = 0, lp = 0, pc = 0, ci = 0;
+    if (ws && SafeReadU64((uintptr_t)ws + OFF_WS_PLAYER_MGR, &pm) && pm >= 0x10000ULL) {
+        m.pm_ok = 1;
+        if (SafeReadU64((uintptr_t)pm + OFF_PM_LOCAL_PLAYER, &lp) && lp >= 0x10000ULL) {
+            m.lp_ok = 1;
+            uint8_t dirty = 0;
+            if (SafeReadU8((uintptr_t)lp + OFF_LP_APPEARANCE_DIRTY, &dirty)) {
+                m.lp_dirty = (int)dirty;
+            }
+            m.lp_ready_fn = ((FnPlayerIsReady)ADDR_PLAYER_IS_READY)((void*)(uintptr_t)lp);
+            if (SafeReadU64((uintptr_t)lp + OFF_LP_PLAYER_CONTAINER, &pc) && pc >= 0x10000ULL) {
+                m.pc_ok = 1;
+                m.ci_loading = ((FnPcIsLoading)ADDR_PC_IS_LOADING)((void*)(uintptr_t)pc);
+                if (SafeReadU64((uintptr_t)pc + OFF_PC_CHAR_INSTANCE, &ci) && ci >= 0x10000ULL) {
+                    m.ci_ok = 1;
+                    uint64_t civt = 0;
+                    if (SafeReadU64((uintptr_t)ci, &civt) && civt >= 0x10000ULL &&
+                        IsReadablePtr((uintptr_t)civt, 0xc0U)) {
+                        uint64_t fn_crc = *(const volatile uint64_t*)(uintptr_t)(civt + 0xb8U);
+                        if (fn_crc >= 0x10000ULL && IsReadablePtr((uintptr_t)fn_crc, 4)) {
+                            uint32_t out_crc = 0;
+                            uint32_t *res_crc = ((FnCiGetStateCrc)(uintptr_t)fn_crc)(
+                                (void*)(uintptr_t)ci, &out_crc, 0);
+                            m.ci_state_crc = res_crc ? *res_crc : out_crc;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Probe C: sub38 activity loaders and children */
+    char s258_cur_name[64] = {0};
+    char s1c0_cur_name[64] = {0};
+    uint32_t s258_cur_crc = 0, s1c0_cur_crc = 0;
+    int32_t s258_cur_st = -1, s1c0_cur_st = -1;
+    int s258_ret = -1, s1c0_ret = -1;
+    uint64_t sub38 = 0;
+    if (ws && SafeReadU64((uintptr_t)ws + OFF_WS_SUB38, &sub38) && sub38 >= 0x10000ULL) {
+        m.sub38_ret = ((FnSub38IsLoaded)ADDR_SUB38_IS_LOADED)((void*)(uintptr_t)sub38, 0);
+        uint64_t s258 = 0, s1c0 = 0;
+        if (SafeReadU64((uintptr_t)sub38 + OFF_SUB38_LOADER_258, &s258)) {
+            uint64_t lvt = 0;
+            if (s258 >= 0x10000ULL && SafeReadU64((uintptr_t)s258, &lvt) &&
+                lvt >= 0x10000ULL && IsReadablePtr((uintptr_t)lvt, 0xc8U)) {
+                uint64_t fn_c0 = *(const volatile uint64_t*)(uintptr_t)(lvt + 0xc0U);
+                if (fn_c0 >= 0x10000ULL && IsReadablePtr((uintptr_t)fn_c0, 4)) {
+                    s258_ret = ((FnLoaderIsDone)(uintptr_t)fn_c0)((void*)(uintptr_t)s258);
+                }
+            }
+            ProbeLoaderSummary(s258, 1, &m.s258_started, NULL, &m.s258_status,
+                               &m.s258_done, &m.s258_total, &m.s258_failed,
+                               &s258_cur_st, &s258_cur_crc,
+                               s258_cur_name, sizeof(s258_cur_name));
+        }
+        if (SafeReadU64((uintptr_t)sub38 + OFF_SUB38_LOADER_1C0, &s1c0)) {
+            uint64_t lvt = 0;
+            if (s1c0 >= 0x10000ULL && SafeReadU64((uintptr_t)s1c0, &lvt) &&
+                lvt >= 0x10000ULL && IsReadablePtr((uintptr_t)lvt, 0xc8U)) {
+                uint64_t fn_c0 = *(const volatile uint64_t*)(uintptr_t)(lvt + 0xc0U);
+                if (fn_c0 >= 0x10000ULL && IsReadablePtr((uintptr_t)fn_c0, 4)) {
+                    s1c0_ret = ((FnLoaderIsDone)(uintptr_t)fn_c0)((void*)(uintptr_t)s1c0);
+                }
+            }
+            ProbeLoaderSummary(s1c0, 1, &m.s1c0_started, NULL, &m.s1c0_status,
+                               &m.s1c0_done, &m.s1c0_total, &m.s1c0_failed,
+                               &s1c0_cur_st, &s1c0_cur_crc,
+                               s1c0_cur_name, sizeof(s1c0_cur_name));
+        }
+        int32_t cnt = 0;
+        uint64_t arr = 0;
+        if (SafeReadI32((uintptr_t)sub38 + OFF_SUB38_CHILD_COUNT, &cnt) && cnt > 0 &&
+            SafeReadU64((uintptr_t)sub38 + OFF_SUB38_CHILD_ARR, &arr) && arr >= 0x10000ULL) {
+            int scan = (cnt > 64) ? 64 : cnt;
+            if (IsReadablePtr((uintptr_t)arr, (size_t)scan * sizeof(uint64_t))) {
+                const uint64_t *ptrs = (const uint64_t*)(uintptr_t)arr;
+                int logged_children = 0;
+                for (int i = 0; i < scan; i++) {
+                    uint64_t child = ptrs[i];
+                    int32_t f208 = 0;
+                    if (child < 0x10000ULL ||
+                        !SafeReadI32((uintptr_t)child + OFF_ACT_PRELOAD_FLAG, &f208) ||
+                        f208 == 0) {
+                        continue;
+                    }
+                    int c_v160 = -1;
+                    uint64_t child_vt = 0;
+                    if (SafeReadU64((uintptr_t)child, &child_vt) && child_vt >= 0x10000ULL &&
+                        IsReadablePtr((uintptr_t)child_vt, 0x168U)) {
+                        uint64_t fn160 = *(const volatile uint64_t*)(uintptr_t)(child_vt + 0x160U);
+                        if (fn160 >= 0x10000ULL && IsReadablePtr((uintptr_t)fn160, 4)) {
+                            c_v160 = ((FnActivityIsLoaded)(uintptr_t)fn160)((void*)(uintptr_t)child);
+                        }
+                    }
+                    uint64_t cl = 0;
+                    SafeReadU64((uintptr_t)child + OFF_SUB38_LOADER_1C0, &cl);
+                    int32_t c_run = -1, c_st = -1, c_done = -1, c_tot = -1, c_fail = -1, c_cur_st = -1;
+                    uint32_t c_cur_crc = 0;
+                    char c_cur_name[64] = {0};
+                    ProbeLoaderSummary(cl, 1, &c_run, NULL, &c_st, &c_done, &c_tot, &c_fail,
+                                       &c_cur_st, &c_cur_crc, c_cur_name, sizeof(c_cur_name));
+                    if (c_v160 == 0 || cl < 0x10000ULL || c_run == 0 || c_st == 2) {
+                        uint32_t child_crc = 0;
+                        char child_name[64] = {0};
+                        SafeReadU32((uintptr_t)child + OFF_ACT_CRC, &child_crc);
+                        SafeCopyAscii((uintptr_t)child + OFF_ACT_NAME, child_name, sizeof(child_name));
+                        if (m.stuck_child_count == 0) {
+                            m.first_stuck_child_crc = child_crc;
+                            snprintf(m.first_stuck_child_name, sizeof(m.first_stuck_child_name),
+                                     "%s", child_name);
+                        }
+                        m.stuck_child_count++;
+                        if (logged_children < 8) {
+                            logged_children++;
+                            if (child_vt == VTABLE_ACTIVITY2_ARENA) {
+                                char stage_name[64] = {0};
+                                int32_t st3c0 = -1, rdy5910 = -1;
+                                SafeCopyAscii((uintptr_t)child + OFF_ARENA_STAGE_NAME, stage_name, sizeof(stage_name));
+                                SafeReadI32((uintptr_t)child + OFF_ARENA_STAGE_STATE, &st3c0);
+                                SafeReadI32((uintptr_t)child + OFF_ARENA_STAGE_READY, &rdy5910);
+                                BridgeLog("WARN: WS_M7 STUCK CHILD[%d]: crc=0x%08X name=\"%s\" vt=0x%llx v160=%d f208=%d arena=(stage=\"%s\" st3c0=%d rdy5910=%d) load=(run=%d st=%d %d/%d fail=%d cur=\"%s\" file=0x%08X)",
+                                          i, (unsigned)child_crc, child_name,
+                                          (unsigned long long)child_vt, c_v160, (int)f208,
+                                          stage_name, (int)st3c0, (int)rdy5910,
+                                          (int)c_run, (int)c_st, (int)c_done, (int)c_tot, (int)c_fail,
+                                          c_cur_name, (unsigned)c_cur_crc);
+                            } else if (child_vt == VTABLE_ACTIVITY2_TPF) {
+                                int32_t cnt388 = -1, cnt408 = -1;
+                                SafeReadI32((uintptr_t)child + OFF_TPF_NPC_COUNT_388, &cnt388);
+                                SafeReadI32((uintptr_t)child + OFF_TPF_NPC_COUNT_408, &cnt408);
+                                BridgeLog("WARN: WS_M7 STUCK CHILD[%d]: crc=0x%08X name=\"%s\" vt=0x%llx v160=%d f208=%d tpf=(cnt388=%d cnt408=%d) load=(run=%d st=%d %d/%d fail=%d cur=\"%s\" file=0x%08X)",
+                                          i, (unsigned)child_crc, child_name,
+                                          (unsigned long long)child_vt, c_v160, (int)f208,
+                                          (int)cnt388, (int)cnt408,
+                                          (int)c_run, (int)c_st, (int)c_done, (int)c_tot, (int)c_fail,
+                                          c_cur_name, (unsigned)c_cur_crc);
+                            } else {
+                                BridgeLog("WARN: WS_M7 STUCK CHILD[%d]: crc=0x%08X name=\"%s\" vt=0x%llx v160=%d f208=%d load=(run=%d st=%d %d/%d fail=%d cur=\"%s\" file=0x%08X)",
+                                          i, (unsigned)child_crc, child_name,
+                                          (unsigned long long)child_vt, c_v160, (int)f208,
+                                          (int)c_run, (int)c_st, (int)c_done, (int)c_tot, (int)c_fail,
+                                          c_cur_name, (unsigned)c_cur_crc);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    m.sub60_cur_name[sizeof(m.sub60_cur_name) - 1] = '\0';
+    m.first_stuck_child_name[sizeof(m.first_stuck_child_name) - 1] = '\0';
+    g_ws_m7_diag = m;
+
+    BridgeLog("WARN: WS_M7 IsLoadFinished=0 (t=%llums): A_sub60=(ret=%d st=%d %d/%d fail=%d curSt=%d cur=\"%s\" file=0x%08X) B_lp=(act=%d pm=%d lp=%d pc=%d ci=%d ciLoad=%d ciCrc=0x%08X dirty=%d lpRdy=%d) C_sub38=(ret=%d s258Ret=%d s1c0Ret=%d s258=[run=%d st=%d %d/%d fail=%d cur=\"%s\"] s1c0=[run=%d st=%d %d/%d fail=%d cur=\"%s\"] stuckKids=%d)",
+              (unsigned long long)elapsed,
+              m.sub60_ret, (int)m.sub60_state, (int)m.sub60_done, (int)m.sub60_total,
+              (int)m.sub60_failed, (int)m.sub60_cur_status, m.sub60_cur_name, (unsigned)m.sub60_cur_file_crc,
+              (int)m.myplayer_active, m.pm_ok, m.lp_ok, m.pc_ok, m.ci_ok, m.ci_loading,
+              (unsigned)m.ci_state_crc, m.lp_dirty, m.lp_ready_fn,
+              m.sub38_ret, s258_ret, s1c0_ret,
+              (int)m.s258_started, (int)m.s258_status, (int)m.s258_done, (int)m.s258_total, (int)m.s258_failed, s258_cur_name,
+              (int)m.s1c0_started, (int)m.s1c0_status, (int)m.s1c0_done, (int)m.s1c0_total, (int)m.s1c0_failed, s1c0_cur_name,
+              m.stuck_child_count);
+    return ret;
+}
+
+static int InstallWsIsLoadFinishedHook(void) {
+    if (!VerifySignature("WS_IsLoadFinished", ADDR_WS_IS_LOAD_FINISHED,
+                         SIG_WS_IS_LOAD_FINISHED, SIG_WS_IS_LOAD_FINISHED_LEN)) {
+        return 0;
+    }
+    if (!VerifySignature("PC_IsLoading", ADDR_PC_IS_LOADING,
+                         SIG_PC_IS_LOADING, SIG_PC_IS_LOADING_LEN)) {
+        return 0;
+    }
+    if (!VerifySignature("PlayerIsReady", ADDR_PLAYER_IS_READY,
+                         SIG_PLAYER_IS_READY, SIG_PLAYER_IS_READY_LEN)) {
+        return 0;
+    }
+    if (!VerifySignature("Sub38_IsLoaded", ADDR_SUB38_IS_LOADED,
+                         SIG_SUB38_IS_LOADED, SIG_SUB38_IS_LOADED_LEN)) {
+        return 0;
+    }
+    if (!InstallRawTrampolineHook("WS_IsLoadFinished", ADDR_WS_IS_LOAD_FINISHED,
+                                  SIG_WS_IS_LOAD_FINISHED, SIG_WS_IS_LOAD_FINISHED_LEN,
+                                  (const void*)&Hook_WS_IsLoadFinished, &g_ws_load_trampoline)) {
+        return 0;
+    }
+    g_orig_ws_is_load_finished = (FnWsIsLoadFinished)g_ws_load_trampoline;
+    return 1;
+}
+
 static void PollTkWorldDiagnostics(TkWorldDiag *d) {
     static int s_init = 0;
     static int32_t s_prev_tk = 0, s_prev_act = 0, s_prev_err = 0;
@@ -2067,7 +2581,7 @@ static void PollTkWorldDiagnostics(TkWorldDiag *d) {
             if (SafeReadI32((uintptr_t)sub38 + OFF_SUB38_CHILD_COUNT, &cnt) && cnt >= 0) {
                 d->child_count = cnt;
                 if (cnt > 0 && SafeReadU64((uintptr_t)sub38 + OFF_SUB38_CHILD_ARR, &arr) && arr != 0) {
-                    int scan = (cnt > 32) ? 32 : cnt;
+                    int scan = (cnt > 64) ? 64 : cnt;
                     if (IsReadablePtr((uintptr_t)arr, (size_t)scan * sizeof(uint64_t))) {
                         const uint64_t *ptrs = (const uint64_t*)(uintptr_t)arr;
                         for (int i = 0; i < scan; i++) {
@@ -2594,8 +3108,12 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         tk_in = &empty_tk;
     }
     const TkWorldDiag *tk = tk_in;
+    WsM7Diag m7 = g_ws_m7_diag;
+    m7.sub60_cur_name[sizeof(m7.sub60_cur_name) - 1] = '\0';
+    m7.first_stuck_child_name[sizeof(m7.first_stuck_child_name) - 1] = '\0';
     int practice_fix_ok = (g_hook_netmode_ok && g_hook_tkworld_activate_ok &&
-                           g_hook_prelude_practice_ok && g_hook_story_practice_ok);
+                           g_hook_prelude_practice_ok && g_hook_story_practice_ok &&
+                           g_hook_ws_load_ok && g_hook_season_clamp_ok);
 
     int mode = GetRealGameMode();
     uintptr_t cd = GetCareerDataPtr();
@@ -2743,8 +3261,12 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"hook_activate_ok\": %s,\n"
         "    \"hook_prelude_ok\": %s,\n"
         "    \"hook_story_ok\": %s,\n"
+        "    \"hook_ws_load_ok\": %s,\n"
+        "    \"hook_season_clamp_ok\": %s,\n"
         "    \"netmode_forced_offline\": %lld,\n"
         "    \"practice_routes_fixed\": %lld,\n"
+        "    \"season_last_orig\": %d,\n"
+        "    \"season_clamped_count\": %lld,\n"
         "    \"tk_state\": %d,\n"
         "    \"load_pct\": %d,\n"
         "    \"arena_id\": %d,\n"
@@ -2775,28 +3297,17 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"drafted\": %d,\n"
         "    \"prelude_over\": %d,\n"
         "    \"story_next_state\": \"0x%x\",\n"
-        "    \"college_practice_flag\": %d\n"
-        "  },\n"
-        "  \"config\": {\n"
-        "    \"cutscene_bridge\": %d,\n"
-        "    \"bypass_validate_clothes\": %d,\n"
-        "    \"freeze_sp\": %d,\n"
-        "    \"freeze_sp_val\": %u,\n"
-        "    \"freeze_vc\": %d,\n"
-        "    \"freeze_vc_val\": %lld,\n"
-        "    \"auto_max_badges\": %d,\n"
-        "    \"offline_store_purchase\": %d,\n"
-        "    \"offline_practice_fix\": %d\n"
-        "  },\n"
-        "  \"last_cmd_seq\": %lld,\n"
-        "  \"last_status\": \"%s\"\n"
-        "}\n",
+        "    \"college_practice_flag\": %d,\n",
         g_hook_netmode_ok ? "true" : "false",
         g_hook_tkworld_activate_ok ? "true" : "false",
         g_hook_prelude_practice_ok ? "true" : "false",
         g_hook_story_practice_ok ? "true" : "false",
+        g_hook_ws_load_ok ? "true" : "false",
+        g_hook_season_clamp_ok ? "true" : "false",
         (long long)g_tkworld_netmode_forced_offline,
         (long long)g_practice_routes_fixed,
+        (int)InterlockedCompareExchange(&g_season_last_orig, 0, 0),
+        (long long)g_season_clamped_count,
         (int)tk->tk_state,
         tk->load_pct,
         (int)tk->arena_id,
@@ -2827,7 +3338,93 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         tk->drafted,
         tk->prelude_over,
         (unsigned)tk->story_next_state,
-        tk->college_practice_flag,
+        tk->college_practice_flag
+    );
+
+    fprintf(f,
+        "    \"m7_probe\": {\n"
+        "      \"valid\": %s,\n"
+        "      \"last_ret\": %d,\n"
+        "      \"sub60_ret\": %d,\n"
+        "      \"sub60_state\": %d,\n"
+        "      \"sub60_done\": %d,\n"
+        "      \"sub60_total\": %d,\n"
+        "      \"sub60_failed\": %d,\n"
+        "      \"sub60_cur_status\": %d,\n"
+        "      \"sub60_cur_file_crc\": \"0x%08x\",\n"
+        "      \"sub60_cur_name\": \"%s\",\n"
+        "      \"myplayer_active\": %d,\n"
+        "      \"pm_ok\": %d,\n"
+        "      \"lp_ok\": %d,\n"
+        "      \"pc_ok\": %d,\n"
+        "      \"ci_ok\": %d,\n"
+        "      \"ci_loading\": %d,\n"
+        "      \"ci_state_crc\": \"0x%08x\",\n"
+        "      \"lp_dirty\": %d,\n"
+        "      \"lp_ready_fn\": %d,\n"
+        "      \"sub38_ret\": %d,\n"
+        "      \"s258_started\": %d,\n"
+        "      \"s258_status\": %d,\n"
+        "      \"s258_done\": %d,\n"
+        "      \"s258_total\": %d,\n"
+        "      \"s258_failed\": %d,\n"
+        "      \"s1c0_started\": %d,\n"
+        "      \"s1c0_status\": %d,\n"
+        "      \"s1c0_done\": %d,\n"
+        "      \"s1c0_total\": %d,\n"
+        "      \"s1c0_failed\": %d,\n"
+        "      \"stuck_child_count\": %d,\n"
+        "      \"first_stuck_child_crc\": \"0x%08x\",\n"
+        "      \"first_stuck_child_name\": \"%s\"\n"
+        "    }\n"
+        "  },\n"
+        "  \"config\": {\n"
+        "    \"cutscene_bridge\": %d,\n"
+        "    \"bypass_validate_clothes\": %d,\n"
+        "    \"freeze_sp\": %d,\n"
+        "    \"freeze_sp_val\": %u,\n"
+        "    \"freeze_vc\": %d,\n"
+        "    \"freeze_vc_val\": %lld,\n"
+        "    \"auto_max_badges\": %d,\n"
+        "    \"offline_store_purchase\": %d,\n"
+        "    \"offline_practice_fix\": %d\n"
+        "  },\n"
+        "  \"last_cmd_seq\": %lld,\n"
+        "  \"last_status\": \"%s\"\n"
+        "}\n",
+        m7.valid ? "true" : "false",
+        m7.last_ret,
+        m7.sub60_ret,
+        (int)m7.sub60_state,
+        (int)m7.sub60_done,
+        (int)m7.sub60_total,
+        (int)m7.sub60_failed,
+        (int)m7.sub60_cur_status,
+        (unsigned)m7.sub60_cur_file_crc,
+        m7.sub60_cur_name,
+        (int)m7.myplayer_active,
+        m7.pm_ok,
+        m7.lp_ok,
+        m7.pc_ok,
+        m7.ci_ok,
+        m7.ci_loading,
+        (unsigned)m7.ci_state_crc,
+        m7.lp_dirty,
+        m7.lp_ready_fn,
+        m7.sub38_ret,
+        (int)m7.s258_started,
+        (int)m7.s258_status,
+        (int)m7.s258_done,
+        (int)m7.s258_total,
+        (int)m7.s258_failed,
+        (int)m7.s1c0_started,
+        (int)m7.s1c0_status,
+        (int)m7.s1c0_done,
+        (int)m7.s1c0_total,
+        (int)m7.s1c0_failed,
+        m7.stuck_child_count,
+        (unsigned)m7.first_stuck_child_crc,
+        m7.first_stuck_child_name,
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
         g_cfg.freeze_sp ? 1 : 0,
@@ -2944,20 +3541,24 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_hook_tkworld_activate_ok = InstallTkWorldActivateHook();
     g_hook_prelude_practice_ok = InstallPreludePracticeHook();
     g_hook_story_practice_ok = InstallStoryPracticeVtableHook();
+    g_hook_ws_load_ok = InstallWsIsLoadFinishedHook();
+    g_hook_season_clamp_ok = InstallGetContentSeasonHook();
 
     int all_practice_ok = (g_hook_netmode_ok && g_hook_tkworld_activate_ok &&
-                           g_hook_prelude_practice_ok && g_hook_story_practice_ok);
+                           g_hook_prelude_practice_ok && g_hook_story_practice_ok &&
+                           g_hook_ws_load_ok && g_hook_season_clamp_ok);
     if (g_hook_gamemode_ok && g_hook_cart_ok && g_hook_anim_sync_ok && g_hook_inv_reset_ok &&
         g_hook_tattoo_provider_ok && g_hook_tattoo_live_ok && all_practice_ok) {
         snprintf(g_last_status, sizeof(g_last_status),
                  "Bridge active (Cutscene + Cart + Anim/Inv + Live Tattoo + Practice96 Hooks OK)");
     } else if (g_hook_gamemode_ok && g_hook_cart_ok) {
         snprintf(g_last_status, sizeof(g_last_status),
-                 "Bridge active (Cutscene + Cart OK; Anim=%d InvReset=%d Tat=%d/%d Practice96=%d/%d/%d/%d)",
+                 "Bridge active (Cutscene + Cart OK; Anim=%d InvReset=%d Tat=%d/%d Practice96=%d/%d/%d/%d/%d/%d)",
                  g_hook_anim_sync_ok, g_hook_inv_reset_ok,
                  g_hook_tattoo_provider_ok, g_hook_tattoo_live_ok,
                  g_hook_netmode_ok, g_hook_tkworld_activate_ok,
-                 g_hook_prelude_practice_ok, g_hook_story_practice_ok);
+                 g_hook_prelude_practice_ok, g_hook_story_practice_ok,
+                 g_hook_ws_load_ok, g_hook_season_clamp_ok);
     } else if (g_hook_gamemode_ok) {
         snprintf(g_last_status, sizeof(g_last_status), "Bridge active (Cutscene Hook OK, Cart Hook failed)");
     } else {
