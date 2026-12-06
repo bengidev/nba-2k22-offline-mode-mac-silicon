@@ -3026,8 +3026,8 @@ static void ApplyMaxAttributes99MainThread(int req_mode) {
             ((FnAttrSetLevelCapPct)ADDR_ATTR_SET_LEVEL_CAP_PCT)(i, 1.0f, 1);
         }
         int cap = ((FnAttrGetCapLevel)ADDR_ATTR_GET_CAP_LEVEL)(i);
-        if (cap < 25) cap = 25;
-        if (cap > 99) cap = 99;
+        if (cap < 1) cap = 1;
+        if (cap > 255) cap = 255;
         ((FnAttrSetLevel)ADDR_ATTR_SET_LEVEL)(i, cap);
         maxed_attrs++;
     }
@@ -3048,9 +3048,11 @@ static void ApplyMaxAttributes99MainThread(int req_mode) {
     if (SafeReadU64(ADDR_PTR_ACTIVE_MYPLAYER_PD, &p1) && p1 != 0) {
         candidates[0] = (uintptr_t)p1;
     }
-    uintptr_t p2 = (uintptr_t)((FnGetModeMyPlayerPD)ADDR_GET_MODE_MYPLAYER_PD)();
-    if (p2 != 0) {
-        candidates[1] = p2;
+    if (candidates[0] == 0) {
+        uintptr_t p2 = (uintptr_t)((FnGetModeMyPlayerPD)ADDR_GET_MODE_MYPLAYER_PD)();
+        if (p2 != 0) {
+            candidates[1] = p2;
+        }
     }
     uint16_t ridx = 0xFFFFU;
     if (SafeReadU16(cd + OFF_CD_MYPLAYER_ROSTER_IDX, &ridx) && ridx != 0xFFFFU) {
@@ -3070,6 +3072,15 @@ static void ApplyMaxAttributes99MainThread(int req_mode) {
         }
     }
 
+    BridgeLog("Applying 99 OVR (mode=%d, old_ovr=%d, maxed=%d, max_eg=%.1f, cand=[0x%llx,0x%llx,0x%llx])",
+              req_mode, old_ovr, maxed_attrs, (double)max_eg,
+              (unsigned long long)candidates[0],
+              (unsigned long long)candidates[1],
+              (unsigned long long)candidates[2]);
+
+    uint32_t cd_arch = 0;
+    SafeReadU32(cd + OFF_CD_PROG_ARCHETYPE, &cd_arch);
+
     int synced_pd = 0;
     for (int idx = 0; idx < 3; idx++) {
         uintptr_t pd = candidates[idx];
@@ -3082,9 +3093,13 @@ static void ApplyMaxAttributes99MainThread(int req_mode) {
             }
         }
         if (dup) continue;
+        if (!IsReadablePtr(pd, 0x370)) continue;
+        uint32_t pd_arch_bits = 0;
+        if (!SafeReadU32(pd + OFF_PD_ARCHETYPE_BITS, &pd_arch_bits)) continue;
+        if (((pd_arch_bits >> 7) & 0x1fU) != (cd_arch & 0x1fU)) continue;
         uint64_t mpd = 0;
         if (!SafeReadU64(pd + OFF_PD_MYPLAYER_DATA, &mpd) || mpd == 0) continue;
-        if (!IsWritablePtr((uintptr_t)mpd + OFF_MPD_ENDGAME_PROGRESS, sizeof(float))) continue;
+        if (!IsWritablePtr((uintptr_t)mpd, 0xc0)) continue;
         ((FnSyncProgAttrsToPD)ADDR_SYNC_PROG_ATTRS_TO_PD)((void*)pd);
         SafeWriteFloat((uintptr_t)mpd + OFF_MPD_ENDGAME_PROGRESS, max_eg);
         ((FnSyncPlayerDataRatings)ADDR_SYNC_PLAYERDATA_RATINGS)((void*)pd);

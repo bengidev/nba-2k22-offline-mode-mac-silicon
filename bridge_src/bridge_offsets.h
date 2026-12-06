@@ -442,6 +442,7 @@ static const uint8_t SIG_GET_CONTENT_SEASON[SIG_GET_CONTENT_SEASON_LEN] = {
 
 /* MyPLAYER Progression, Attributes & 99 OVR native helpers/offsets */
 #define OFF_CD_MYPLAYER_ROSTER_IDX      0x00U    /* uint16_t */
+#define OFF_CD_PROG_ARCHETYPE           0x1795cU /* uint32_t */
 #define OFF_CD_PROG_HEIGHT_TENTHS_MM    0x17964U /* uint16_t */
 #define OFF_CD_PROG_WEIGHT              0x17968U /* float */
 #define OFF_CD_ATTR_LEVELS              0x17974U /* uint8_t[24] */
@@ -450,6 +451,7 @@ static const uint8_t SIG_GET_CONTENT_SEASON[SIG_GET_CONTENT_SEASON_LEN] = {
 #define OFF_CD_ENDGAME_PROGRESS         0x17b0cU /* float */
 
 #define OFF_PD_MYPLAYER_DATA            0xe0U    /* MYPLAYER_DATA* */
+#define OFF_PD_ARCHETYPE_BITS           0x368U   /* bits 7..11 = archetype (0..31) */
 #define OFF_MPD_ENDGAME_PROGRESS        0x54U    /* float */
 
 #define ADDR_PTR_MODE_CTX               0x146327f58ULL
