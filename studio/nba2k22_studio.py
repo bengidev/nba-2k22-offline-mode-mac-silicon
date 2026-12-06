@@ -1353,11 +1353,14 @@ async function pollState() {
 
     const bg = st.badges || {};
     if (bg.valid) {
+      const equipSummary = (bg.commit_hook_ok !== undefined)
+        ? ` | Equipped: ${bg.equipped_count || 0} badges (${bg.equipped_pts || 0} pts) | Offline Commit Hook: ${bg.commit_hook_ok ? "OK" : "Restart Game"} (commits=${bg.commits || 0}, restores=${bg.restores || 0})`
+        : "";
       if (bg.meta_valid && Array.isArray(bg.potential)) {
         const paired = bg.earned.map((v, i) => `${v}/${bg.potential[i]}`);
         document.getElementById("statBadges").textContent = paired.join(" \u00b7 ");
         document.getElementById("badgeLiveInfo").textContent =
-          `Earned/Potential: [${paired.join(", ")}] | Max Spendable: [${(bg.max_spendable || []).join(", ")}] | Extra: [${bg.extra.join(", ")}] | Pool: ${bg.extra_pool}/255`;
+          `Earned/Potential: [${paired.join(", ")}] | Max Spendable: [${(bg.max_spendable || []).join(", ")}] | Extra: [${bg.extra.join(", ")}] | Pool: ${bg.extra_pool}/255${equipSummary}`;
       } else if (alive && bg.sigs_ok === undefined) {
         document.getElementById("statBadges").textContent = bg.earned.join(" / ");
         document.getElementById("badgeLiveInfo").textContent =
@@ -1365,7 +1368,7 @@ async function pollState() {
       } else {
         document.getElementById("statBadges").textContent = bg.earned.join(" / ");
         document.getElementById("badgeLiveInfo").textContent =
-          `Earned: [${bg.earned.join(", ")}] | Extra: [${bg.extra.join(", ")}] | Pool: ${bg.extra_pool}/255`;
+          `Earned: [${bg.earned.join(", ")}] | Extra: [${bg.extra.join(", ")}] | Pool: ${bg.extra_pool}/255${equipSummary}`;
       }
     } else {
       document.getElementById("statBadges").textContent = "-";

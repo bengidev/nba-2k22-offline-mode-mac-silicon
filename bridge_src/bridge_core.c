@@ -24,6 +24,7 @@ static char g_state_path[MAX_PATH * 2] = {0};
 static char g_state_tmp_path[MAX_PATH * 2] = {0};
 static char g_inv_path[MAX_PATH * 2] = {0};
 static char g_anim_inv_path[MAX_PATH * 2] = {0};
+static char g_badge_persist_path[MAX_PATH * 2] = {0};
 static char g_tattoo_persist_path[MAX_PATH * 2] = {0};
 static char g_tattoo_pack_cmd_path[MAX_PATH * 2] = {0};
 static char g_tattoo_slots_path[MAX_PATH * 2] = {0};
@@ -56,6 +57,9 @@ static int g_hook_ws_load_ok = 0;
 static int g_hook_season_clamp_ok = 0;
 static int g_prog_sigs_ok = 0;
 static int g_badge_sigs_ok = 0;
+static int g_hook_badge_commit_ok = 0;
+static int g_sig_mark_ud_dirty_ok = 0;
+static volatile LONG g_ud_dirty_req = 0;
 static int g_acc_sigs_ok = 0;
 static int g_wardrobe_sigs_ok = 0;
 static int g_looyh_dinput8_chained = 0;
@@ -120,6 +124,7 @@ static int      g_wardrobe_req_closet = -1;
 static char     g_wardrobe_result_msg[192] = {0};
 
 static int IsMyPlayerUserDataReady(void);
+static void MarkMyPlayerUserDataDirtySafe(void);
 static int IsWearableStoreItemPtr(const uint8_t *it, uint32_t *out_crc, uint8_t *out_slot, int *out_is_shoe);
 static int UnlockWardrobeOwnedBitsMainThread(void);
 static int ExportWardrobeCatalogWorkerThread(void);
@@ -459,7 +464,8 @@ static int Hook_GameMode_GetMode(void) {
     uint64_t mgr = *(const volatile uint64_t*)ADDR_PTR_GAMEMODE_MGR;
     int mode = mgr ? *(const volatile int*)(uintptr_t)(mgr + OFF_GAMEMODE_CURRENT) : 0;
 
-    if ((g_prog_sigs_ok || g_badge_sigs_ok || g_acc_sigs_ok ||
+    if ((g_prog_sigs_ok || g_badge_sigs_ok || g_hook_badge_commit_ok ||
+         g_sig_mark_ud_dirty_ok || g_acc_sigs_ok ||
          g_wardrobe_sigs_ok || g_cfg.offline_neighborhood_guard) &&
         (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
         ServiceMainThreadProgressionTasks(mode);
@@ -3398,6 +3404,7 @@ static void ApplyAutoMaxBadgesMainThread(int quiet_if_unchanged) {
         SafeWriteU16(cd + OFF_CD_BADGE_EXTRA + (size_t)cat * 2U, (uint16_t)needed_extra[i]);
         SafeWriteU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, (uint16_t)target_earned[i]);
     }
+    MarkMyPlayerUserDataDirtySafe();
 
     RefreshLiveBadgeMetaMainThread(cd);
     int pot_now[4];
@@ -4155,6 +4162,402 @@ static int RefreshAccessoriesCommand(char *msg, size_t msg_sz) {
     return ok;
 }
 
+/* Offline Badge Commit Hook, Disk Persistence & Post-Game/Restart Auto-Restore */
+typedef void    (*FnProcessBadgeLevelChanges)(const uint8_t *old_badges, const uint8_t *new_badges,
+                                              int update_career_data, void *player_data, int is_local_mode);
+typedef void    (*FnSetBadgeLevel)(int badge_id, uint8_t level);
+typedef void    (*FnSetPDBadgeLevel)(void *pd, int badge_id, uint8_t level);
+typedef uint8_t (*FnGetPDBadgeLevel)(const void *pd, int badge_id, int include_temp_cap);
+
+static FnProcessBadgeLevelChanges g_orig_process_badge_changes = NULL;
+static void *g_badge_commit_trampoline = NULL;
+static CRITICAL_SECTION g_badge_cs;
+static int g_badge_cs_init = 0;
+static uint8_t g_saved_badge_levels[BADGE_TOTAL_COUNT] = {0};
+static int g_saved_badges_valid = 0;
+static volatile LONG g_saved_badges_applied_once = 0;
+static volatile LONG64 g_offline_badge_commits = 0;
+static volatile LONG64 g_offline_badge_restores = 0;
+static volatile LONG g_live_badges_equipped = 0;
+static volatile LONG g_live_badges_pts = 0;
+
+static void MarkMyPlayerUserDataDirtySafe(void) {
+    if (!g_sig_mark_ud_dirty_ok || !IsMyPlayerUserDataReady()) return;
+    ((FnMarkUserDataDirty)ADDR_MARK_USERDATA_DIRTY)((void*)(uintptr_t)ADDR_USERDATA_MYPLAYER, 1);
+}
+
+static void CountEquippedBadgeStats(const uint8_t levels[BADGE_TOTAL_COUNT],
+                                    int *out_equipped, int *out_pts) {
+    int equipped = 0;
+    int pts = 0;
+    for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+        uint8_t lvl = levels[i];
+        if (lvl > 4U) lvl = 4U;
+        if (lvl > 0U) {
+            equipped++;
+            pts += (int)lvl;
+        }
+    }
+    if (out_equipped) *out_equipped = equipped;
+    if (out_pts) *out_pts = pts;
+}
+
+static void LoadOfflineBadges(void) {
+    if (!g_badge_persist_path[0]) return;
+    FILE *f = fopen(g_badge_persist_path, "r");
+    if (!f) return;
+
+    uint8_t parsed[BADGE_TOTAL_COUNT];
+    memset(parsed, 0, sizeof(parsed));
+    int saw_valid = 0;
+
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '\r' || *p == '\n' || *p == '#') continue;
+        if (strncmp(p, "VERSION=", 8) == 0) {
+            saw_valid = 1;
+            continue;
+        }
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *val_s = eq + 1;
+
+        errno = 0;
+        char *end_id = NULL;
+        long id = strtol(p, &end_id, 10);
+        if (errno != 0 || end_id == p || id < 0L || id >= (long)BADGE_TOTAL_COUNT) continue;
+
+        errno = 0;
+        char *end_lvl = NULL;
+        long lvl = strtol(val_s, &end_lvl, 10);
+        if (errno != 0 || end_lvl == val_s || lvl < 0L || lvl > 4L) continue;
+
+        parsed[(int)id] = (uint8_t)lvl;
+        saw_valid = 1;
+    }
+    fclose(f);
+
+    if (!saw_valid) return;
+
+    if (g_badge_cs_init) EnterCriticalSection(&g_badge_cs);
+    memcpy(g_saved_badge_levels, parsed, sizeof(g_saved_badge_levels));
+    g_saved_badges_valid = 1;
+    if (g_badge_cs_init) LeaveCriticalSection(&g_badge_cs);
+
+    int equipped = 0;
+    int pts = 0;
+    CountEquippedBadgeStats(parsed, &equipped, &pts);
+    BridgeLog("Loaded %d offline badge(s) (pts=%d) from offline_badges.txt", equipped, pts);
+}
+
+static void SaveOfflineBadges(const uint8_t levels[BADGE_TOTAL_COUNT]) {
+    if (!levels) return;
+    if (g_badge_cs_init) EnterCriticalSection(&g_badge_cs);
+    memcpy(g_saved_badge_levels, levels, sizeof(g_saved_badge_levels));
+    g_saved_badges_valid = 1;
+
+    if (g_badge_persist_path[0]) {
+        char tmp[MAX_PATH * 2 + 16];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", g_badge_persist_path);
+        FILE *f = fopen(tmp, "wb");
+        if (f) {
+            fprintf(f, "# NBA 2K22 Offline MyCAREER Equipped Badges (badge_id=level, 0..4)\n");
+            fprintf(f, "VERSION=1\n");
+            for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+                fprintf(f, "%d=%u\n", i, (unsigned)g_saved_badge_levels[i]);
+            }
+            fclose(f);
+            MoveFileExA(tmp, g_badge_persist_path, MOVEFILE_REPLACE_EXISTING);
+        }
+    }
+    if (g_badge_cs_init) LeaveCriticalSection(&g_badge_cs);
+}
+
+static int IsModeCtxBadgeNotifySafe(void) {
+    uint64_t mode_ctx = 0;
+    uint64_t vt = 0;
+    if (!SafeReadU64(ADDR_PTR_MODE_CTX, &mode_ctx) || mode_ctx == 0) return 0;
+    if (!SafeReadU64((uintptr_t)mode_ctx, &vt) || vt == 0) return 0;
+    return IsReadablePtr((uintptr_t)vt, 0x1180U);
+}
+
+static void ClampBadgeLevelsForBuildMainThread(uintptr_t cd, const uint8_t src[BADGE_TOTAL_COUNT],
+                                               uint8_t dst[BADGE_TOTAL_COUNT]) {
+    int32_t pos = -1, arch = -1;
+    int can_check_build = 0;
+    if (cd != 0 && (g_badge_sigs_ok || g_hook_badge_commit_ok) &&
+        SafeReadI32(cd + OFF_CD_PROG_POS, &pos) && pos >= 0 && pos < BADGE_POS_COUNT &&
+        SafeReadI32(cd + OFF_CD_PROG_ARCHETYPE, &arch) && arch >= 0 && arch < BADGE_ARCH_COUNT) {
+        can_check_build = 1;
+    }
+
+    for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+        uint8_t lvl = src[i];
+        if (lvl > 4U) lvl = 4U;
+        if (can_check_build) {
+            int max_lvl = ((FnGetMaxBadgeLevel)ADDR_GET_MAX_BADGE_LEVEL)((int)pos, (int)arch, i);
+            if (max_lvl < 0) max_lvl = 0;
+            if (max_lvl > 4) max_lvl = 4;
+            if ((int)lvl > max_lvl) lvl = (uint8_t)max_lvl;
+        }
+        dst[i] = lvl;
+    }
+}
+
+static int ApplyBadgeLevelsToPDMainThread(uintptr_t pd, const uint8_t levels[BADGE_TOTAL_COUNT]) {
+    if (!pd || !IsWritablePtr(pd, PLAYERDATA_BADGE_MIN_SIZE) || !IsModeCtxBadgeNotifySafe()) {
+        return 0;
+    }
+    int modified = 0;
+    for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+        uint8_t cur = ((FnGetPDBadgeLevel)ADDR_PD_GET_BADGE_LEVEL)((const void*)pd, i, 0);
+        if (cur != levels[i]) {
+            ((FnSetPDBadgeLevel)ADDR_BADGE_SET_PD_LEVEL)((void*)pd, i, levels[i]);
+            modified++;
+        }
+    }
+    return modified;
+}
+
+__attribute__((noinline))
+static void Hook_ProcessBadgeLevelChanges(const uint8_t *old_badges, const uint8_t *new_badges,
+                                          int update_career_data, void *player_data, int is_local_mode) {
+    int mode = GetRealGameMode();
+    if (is_local_mode != 0 ||
+        (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) ||
+        new_badges == NULL ||
+        !IsReadablePtr((uintptr_t)new_badges, BADGE_TOTAL_COUNT)) {
+        if (g_orig_process_badge_changes) {
+            g_orig_process_badge_changes(old_badges, new_badges, update_career_data, player_data, is_local_mode);
+        }
+        return;
+    }
+
+    uintptr_t cd = 0;
+    if (!IsProgressionDataReady(&cd) || !IsWritablePtr(cd + OFF_CD_BADGE_LEVELS, BADGE_TOTAL_COUNT)) {
+        if (g_orig_process_badge_changes) {
+            g_orig_process_badge_changes(old_badges, new_badges, update_career_data, player_data, is_local_mode);
+        }
+        return;
+    }
+
+    uint8_t committed[BADGE_TOTAL_COUNT];
+    ClampBadgeLevelsForBuildMainThread(cd, new_badges, committed);
+
+    int has_old = (old_badges != NULL && IsReadablePtr((uintptr_t)old_badges, BADGE_TOTAL_COUNT));
+    int changed = 0;
+    for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+        uint8_t cur_cd = 0;
+        SafeReadU8(cd + OFF_CD_BADGE_LEVELS + (size_t)i, &cur_cd);
+        uint8_t ref = has_old ? old_badges[i] : cur_cd;
+        if (committed[i] != cur_cd || committed[i] != ref) {
+            changed++;
+        }
+    }
+
+    if (update_career_data) {
+        for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+            ((FnSetBadgeLevel)ADDR_BADGE_SET_LEVEL)(i, committed[i]);
+        }
+    }
+
+    uintptr_t pds[4] = {0, 0, 0, 0};
+    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_BADGE_MIN_SIZE, 1, 1, pds);
+
+    uintptr_t sync_pds[5] = {0, 0, 0, 0, 0};
+    int sync_total = 0;
+    for (int i = 0; i < pd_count; i++) {
+        sync_pds[sync_total++] = pds[i];
+    }
+    if (player_data != NULL) {
+        uintptr_t extra_pd = (uintptr_t)player_data;
+        int dup = 0;
+        for (int i = 0; i < sync_total; i++) {
+            if (sync_pds[i] == extra_pd) {
+                dup = 1;
+                break;
+            }
+        }
+        if (!dup && IsWritablePtr(extra_pd, PLAYERDATA_BADGE_MIN_SIZE)) {
+            uint32_t cd_arch = 0, pd_arch_bits = 0;
+            if (SafeReadU32(cd + OFF_CD_PROG_ARCHETYPE, &cd_arch) &&
+                SafeReadU32(extra_pd + OFF_PD_ARCHETYPE_BITS, &pd_arch_bits) &&
+                ((pd_arch_bits >> 7) & 0x1fU) == (cd_arch & 0x1fU)) {
+                sync_pds[sync_total++] = extra_pd;
+            }
+        }
+    }
+
+    int synced_pds = 0;
+    int pd_writes = 0;
+    if (IsModeCtxBadgeNotifySafe()) {
+        for (int i = 0; i < sync_total; i++) {
+            pd_writes += ApplyBadgeLevelsToPDMainThread(sync_pds[i], committed);
+            synced_pds++;
+        }
+    }
+
+    MarkMyPlayerUserDataDirtySafe();
+    SaveOfflineBadges(committed);
+    InterlockedExchange(&g_saved_badges_applied_once, 1L);
+
+    int equipped = 0;
+    int pts = 0;
+    CountEquippedBadgeStats(committed, &equipped, &pts);
+    InterlockedExchange(&g_live_badges_equipped, (LONG)equipped);
+    InterlockedExchange(&g_live_badges_pts, (LONG)pts);
+    InterlockedIncrement64(&g_offline_badge_commits);
+
+    BridgeLog("OK: Offline badge commit (equipped=%d, level_sum=%d, changed=%d, synced_pds=%d, pd_writes=%d)",
+              equipped, pts, changed, synced_pds, pd_writes);
+}
+
+static int InstallBadgeCommitHook(void) {
+    if (!VerifySignature("ProcessBadgeLevelChanges", ADDR_BADGE_PROCESS_LEVEL_CHANGES,
+                         SIG_BADGE_PROCESS_LEVEL_CHANGES, SIG_BADGE_PROCESS_LEVEL_CHANGES_LEN)) return 0;
+    if (!VerifySignature("SetBadgeLevel", ADDR_BADGE_SET_LEVEL,
+                         SIG_BADGE_SET_LEVEL, SIG_BADGE_SET_LEVEL_LEN)) return 0;
+    if (!VerifySignature("SetPDBadgeLevel", ADDR_BADGE_SET_PD_LEVEL,
+                         SIG_BADGE_SET_PD_LEVEL, SIG_BADGE_SET_PD_LEVEL_LEN)) return 0;
+    if (!VerifySignature("GetPDBadgeLevel", ADDR_PD_GET_BADGE_LEVEL,
+                         SIG_PD_GET_BADGE_LEVEL, SIG_PD_GET_BADGE_LEVEL_LEN)) return 0;
+    if (!VerifySignature("GetMaxBadgeLevel", ADDR_GET_MAX_BADGE_LEVEL,
+                         SIG_GET_MAX_BADGE_LEVEL, SIG_GET_MAX_BADGE_LEVEL_LEN)) return 0;
+
+    if (!InstallRawTrampolineHook("ProcessBadgeLevelChanges", ADDR_BADGE_PROCESS_LEVEL_CHANGES,
+                                  SIG_BADGE_PROCESS_LEVEL_CHANGES, SIG_BADGE_PROCESS_LEVEL_CHANGES_LEN,
+                                  (const void*)&Hook_ProcessBadgeLevelChanges, &g_badge_commit_trampoline)) {
+        return 0;
+    }
+    g_orig_process_badge_changes = (FnProcessBadgeLevelChanges)g_badge_commit_trampoline;
+    return 1;
+}
+
+static void MaintainOfflineBadgesMainThread(uintptr_t cd) {
+    if (!g_hook_badge_commit_ok || !cd || !IsWritablePtr(cd + OFF_CD_BADGE_LEVELS, BADGE_TOTAL_COUNT)) {
+        return;
+    }
+
+    uint8_t cd_badges[BADGE_TOTAL_COUNT];
+    for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+        uint8_t v = 0;
+        if (!SafeReadU8(cd + OFF_CD_BADGE_LEVELS + (size_t)i, &v)) return;
+        cd_badges[i] = (v <= 4U) ? v : 4U;
+    }
+    int cd_equipped = 0;
+    int cd_pts = 0;
+    CountEquippedBadgeStats(cd_badges, &cd_equipped, &cd_pts);
+
+    if (!g_badge_cs_init || !TryEnterCriticalSection(&g_badge_cs)) return;
+    int has_saved = g_saved_badges_valid;
+    uint8_t saved[BADGE_TOTAL_COUNT];
+    memcpy(saved, g_saved_badge_levels, sizeof(saved));
+    LeaveCriticalSection(&g_badge_cs);
+
+    int saved_equipped = 0;
+    int saved_pts = 0;
+    if (has_saved) {
+        CountEquippedBadgeStats(saved, &saved_equipped, &saved_pts);
+    }
+
+    uintptr_t pds[4] = {0, 0, 0, 0};
+    int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_BADGE_MIN_SIZE, 1, 0, pds);
+
+    if (has_saved && saved_equipped > 0) {
+        uint8_t desired[BADGE_TOTAL_COUNT];
+        ClampBadgeLevelsForBuildMainThread(cd, saved, desired);
+        int applied_once = (int)InterlockedCompareExchange(&g_saved_badges_applied_once, 0, 0);
+        int need_restore_cd = 0;
+        if (!applied_once || cd_equipped == 0) {
+            for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+                if (cd_badges[i] != desired[i]) {
+                    need_restore_cd = 1;
+                    break;
+                }
+            }
+        }
+        if (need_restore_cd) {
+            for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+                if (cd_badges[i] != desired[i]) {
+                    ((FnSetBadgeLevel)ADDR_BADGE_SET_LEVEL)(i, desired[i]);
+                    cd_badges[i] = desired[i];
+                }
+            }
+            CountEquippedBadgeStats(cd_badges, &cd_equipped, &cd_pts);
+            int synced_pds = 0;
+            if (IsModeCtxBadgeNotifySafe()) {
+                for (int i = 0; i < pd_count; i++) {
+                    ApplyBadgeLevelsToPDMainThread(pds[i], desired);
+                    synced_pds++;
+                }
+            }
+            InterlockedExchange(&g_saved_badges_applied_once, 1L);
+            InterlockedIncrement64(&g_offline_badge_restores);
+            BridgeLog("OK: Restored %d offline badge(s) into CAREERMODE_DATA and %d PlayerData (pts=%d)",
+                      cd_equipped, synced_pds, cd_pts);
+        } else if (!applied_once) {
+            InterlockedExchange(&g_saved_badges_applied_once, 1L);
+        }
+    } else if (!has_saved && cd_equipped > 0) {
+        SaveOfflineBadges(cd_badges);
+        InterlockedExchange(&g_saved_badges_applied_once, 1L);
+        BridgeLog("OK: Captured %d existing CAREERMODE_DATA badge(s) to offline_badges.txt", cd_equipped);
+    } else if (!has_saved && cd_equipped == 0 && pd_count > 0) {
+        uint8_t pd_badges[BADGE_TOTAL_COUNT];
+        int pd_equipped = 0;
+        for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+            uint8_t v = ((FnGetPDBadgeLevel)ADDR_PD_GET_BADGE_LEVEL)((const void*)pds[0], i, 0);
+            if (v > 4U) v = 4U;
+            pd_badges[i] = v;
+            if (v > 0U) pd_equipped++;
+        }
+        if (pd_equipped > 0) {
+            uint8_t captured[BADGE_TOTAL_COUNT];
+            ClampBadgeLevelsForBuildMainThread(cd, pd_badges, captured);
+            for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+                if (cd_badges[i] != captured[i]) {
+                    ((FnSetBadgeLevel)ADDR_BADGE_SET_LEVEL)(i, captured[i]);
+                    cd_badges[i] = captured[i];
+                }
+            }
+            CountEquippedBadgeStats(cd_badges, &cd_equipped, &cd_pts);
+            if (IsModeCtxBadgeNotifySafe()) {
+                for (int i = 0; i < pd_count; i++) {
+                    ApplyBadgeLevelsToPDMainThread(pds[i], captured);
+                }
+            }
+            SaveOfflineBadges(captured);
+            InterlockedExchange(&g_saved_badges_applied_once, 1L);
+            BridgeLog("OK: Captured %d PlayerData badge(s) into CAREERMODE_DATA + offline_badges.txt", cd_equipped);
+        }
+    }
+
+    if (cd_equipped > 0 && pd_count > 0 && IsModeCtxBadgeNotifySafe()) {
+        for (int idx = 0; idx < pd_count; idx++) {
+            int pd_equipped = 0;
+            for (int i = 0; i < BADGE_TOTAL_COUNT; i++) {
+                uint8_t v = ((FnGetPDBadgeLevel)ADDR_PD_GET_BADGE_LEVEL)((const void*)pds[idx], i, 0);
+                if (v > 0U) {
+                    pd_equipped++;
+                    break;
+                }
+            }
+            if (pd_equipped == 0) {
+                ApplyBadgeLevelsToPDMainThread(pds[idx], cd_badges);
+                InterlockedIncrement64(&g_offline_badge_restores);
+                BridgeLog("OK: Restored %d badge(s) to wiped PlayerData 0x%llx",
+                          cd_equipped, (unsigned long long)pds[idx]);
+            }
+        }
+    }
+
+    InterlockedExchange(&g_live_badges_equipped, (LONG)cd_equipped);
+    InterlockedExchange(&g_live_badges_pts, (LONG)cd_pts);
+}
+
 /* Native MyPLAYER Appearance Wardrobe (ONLINE_STORE_ITEM + USER_INVENTORY + MYPLAYER_EQUIP_DATA) */
 typedef void (*FnEquipStoreItem)(void *item, void *userdata_myplayer, int closet_idx,
                                  uint8_t body_slot, int preview_only, int skip_conflict);
@@ -4727,7 +5130,8 @@ static int WardrobeUnequipCommand(char *msg, size_t msg_sz) {
 
 __attribute__((noinline))
 static void ServiceMainThreadProgressionTasks(int mode) {
-    if ((!g_prog_sigs_ok && !g_badge_sigs_ok && !g_acc_sigs_ok &&
+    if ((!g_prog_sigs_ok && !g_badge_sigs_ok && !g_hook_badge_commit_ok &&
+         !g_sig_mark_ud_dirty_ok && !g_acc_sigs_ok &&
          !g_wardrobe_sigs_ok && !g_cfg.offline_neighborhood_guard) ||
         (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE)) {
         return;
@@ -4736,14 +5140,19 @@ static void ServiceMainThreadProgressionTasks(int mode) {
     LONG badge_req = g_badge_sigs_ok ? InterlockedCompareExchange(&g_badge_auto_req_pending, 0, 0) : 0;
     LONG acc_req = g_acc_sigs_ok ? InterlockedCompareExchange(&g_acc_req_mode, 0, 0) : 0;
     LONG wardrobe_req = g_wardrobe_sigs_ok ? InterlockedCompareExchange(&g_wardrobe_req_mode, 0, 0) : 0;
+    LONG ud_dirty_req = g_sig_mark_ud_dirty_ok ? InterlockedCompareExchange(&g_ud_dirty_req, 0, 0) : 0;
     ULONGLONG now = GetTickCount64();
     int poll_due = (now >= (ULONGLONG)g_live_ovr_last_tick + 1000ULL);
-    if (!ovr_req && !badge_req && !acc_req && !wardrobe_req && !poll_due) return;
+    if (!ovr_req && !badge_req && !acc_req && !wardrobe_req && !ud_dirty_req && !poll_due) return;
 
     if (InterlockedCompareExchange(&g_attr_max_in_progress, 1, 0) != 0) return;
 
     if (((FnIsMainThread)ADDR_IS_MAIN_THREAD)() != 0) {
         int handled_req = 0;
+        if (g_sig_mark_ud_dirty_ok && InterlockedExchange(&g_ud_dirty_req, 0L) != 0L) {
+            MarkMyPlayerUserDataDirtySafe();
+            handled_req = 1;
+        }
         if (g_wardrobe_sigs_ok && InterlockedCompareExchange(&g_wardrobe_req_mode, 0, 0) != 0) {
             LONG claimed = InterlockedExchange(&g_wardrobe_req_mode, 0);
             if (claimed != 0) {
@@ -4864,6 +5273,9 @@ static void ServiceMainThreadProgressionTasks(int mode) {
                     }
                     RefreshLiveBadgeMetaMainThread(cd);
                 }
+                if (g_hook_badge_commit_ok) {
+                    MaintainOfflineBadgesMainThread(cd);
+                }
                 if (g_acc_sigs_ok) {
                     uintptr_t pds[4] = {0, 0, 0, 0};
                     int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, 0, pds);
@@ -4884,6 +5296,9 @@ static void ServiceMainThreadProgressionTasks(int mode) {
             } else {
                 InterlockedExchange(&g_live_ovr_valid, 0);
                 InterlockedExchange(&g_live_badge_meta_valid, 0);
+                InterlockedExchange(&g_saved_badges_applied_once, 0L);
+                InterlockedExchange(&g_live_badges_equipped, 0L);
+                InterlockedExchange(&g_live_badges_pts, 0L);
                 int prev_v = (int)InterlockedExchange(&g_live_acc_valid, 0);
                 InterlockedExchange(&g_live_acc_pd_count, 0);
                 InterlockedExchange(&g_saved_acc_applied_once, 0);
@@ -5007,6 +5422,7 @@ static int SetBadgePointsSafe(const int cat_pts[4], int extra_per_cat, char *msg
         SafeWriteU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, (uint16_t)desired);
     }
     g_live_ovr_last_tick = 0;
+    InterlockedExchange(&g_ud_dirty_req, 1L);
 
     snprintf(msg, msg_sz, "Badge points set [%d,%d,%d,%d] (extra=%d, pool=%u)",
              applied_pts[0], applied_pts[1], applied_pts[2], applied_pts[3],
@@ -5518,6 +5934,7 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "  \"hook_gamemode_ok\": %s,\n"
         "  \"hook_cart_ok\": %s,\n"
         "  \"hook_anim_sync_ok\": %s,\n"
+        "  \"hook_badge_commit_ok\": %s,\n"
         "  \"hook_inv_reset_ok\": %s,\n"
         "  \"hook_tattoo_provider_ok\": %s,\n"
         "  \"hook_tattoo_live_ok\": %s,\n"
@@ -5530,7 +5947,7 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "  \"real_mode\": %d,\n"
         "  \"pointers\": {\"career_data_valid\": %s, \"currency_obj_valid\": %s, \"vc_valid\": %s},\n"
         "  \"currency\": {\"sp_valid\": %s, \"offline_sp\": %u, \"vc_valid\": %s, \"vc\": %lld, \"mt\": %lld, \"tokens\": %lld},\n"
-        "  \"badges\": {\"valid\": %s, \"sigs_ok\": %s, \"meta_valid\": %s, \"extra_pool\": %u, \"earned\": [%u,%u,%u,%u], \"potential\": [%d,%d,%d,%d], \"base_potential\": [%d,%d,%d,%d], \"max_spendable\": [%d,%d,%d,%d], \"extra\": [%u,%u,%u,%u], \"progress\": [%u,%u,%u,%u]},\n"
+        "  \"badges\": {\"valid\": %s, \"sigs_ok\": %s, \"meta_valid\": %s, \"extra_pool\": %u, \"earned\": [%u,%u,%u,%u], \"potential\": [%d,%d,%d,%d], \"base_potential\": [%d,%d,%d,%d], \"max_spendable\": [%d,%d,%d,%d], \"extra\": [%u,%u,%u,%u], \"progress\": [%u,%u,%u,%u], \"commit_hook_ok\": %s, \"equipped_count\": %d, \"equipped_pts\": %d, \"commits\": %lld, \"restores\": %lld},\n"
         "  \"store\": {\n"
         "    \"purchases_ok\": %lld,\n"
         "    \"items_granted\": %lld,\n"
@@ -5577,6 +5994,7 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         g_hook_gamemode_ok ? "true" : "false",
         g_hook_cart_ok ? "true" : "false",
         g_hook_anim_sync_ok ? "true" : "false",
+        g_hook_badge_commit_ok ? "true" : "false",
         g_hook_inv_reset_ok ? "true" : "false",
         g_hook_tattoo_provider_ok ? "true" : "false",
         g_hook_tattoo_live_ok ? "true" : "false",
@@ -5602,6 +6020,11 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         b_max[0], b_max[1], b_max[2], b_max[3],
         (unsigned)extra[0],  (unsigned)extra[1],  (unsigned)extra[2],  (unsigned)extra[3],
         (unsigned)prog[0],   (unsigned)prog[1],   (unsigned)prog[2],   (unsigned)prog[3],
+        g_hook_badge_commit_ok ? "true" : "false",
+        (int)InterlockedCompareExchange(&g_live_badges_equipped, 0, 0),
+        (int)InterlockedCompareExchange(&g_live_badges_pts, 0, 0),
+        (long long)g_offline_badge_commits,
+        (long long)g_offline_badge_restores,
         (long long)g_offline_purchases_ok,
         (long long)g_offline_items_granted,
         (long long)g_last_purchase_vc,
@@ -5918,6 +6341,7 @@ static void InitPaths(void) {
     snprintf(g_state_tmp_path, sizeof(g_state_tmp_path), "%.450s\\state.json.tmp", g_bridge_dir);
     snprintf(g_inv_path, sizeof(g_inv_path), "%.450s\\offline_inventory.txt", g_bridge_dir);
     snprintf(g_anim_inv_path, sizeof(g_anim_inv_path), "%.450s\\offline_animations.txt", g_bridge_dir);
+    snprintf(g_badge_persist_path, sizeof(g_badge_persist_path), "%.450s\\offline_badges.txt", g_bridge_dir);
     snprintf(g_tattoo_persist_path, sizeof(g_tattoo_persist_path), "%.450s\\offline_tattoos.txt", g_bridge_dir);
     snprintf(g_tattoo_pack_cmd_path, sizeof(g_tattoo_pack_cmd_path), "%.450s\\tattoo_pack_cmd.txt", g_bridge_dir);
     snprintf(g_tattoo_slots_path, sizeof(g_tattoo_slots_path), "%.450s\\tattoos_slots.json", g_bridge_dir);
@@ -5941,6 +6365,8 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_tat_cs_init = 1;
     InitializeCriticalSection(&g_acc_cs);
     g_acc_cs_init = 1;
+    InitializeCriticalSection(&g_badge_cs);
+    g_badge_cs_init = 1;
     InitPaths();
     /* Start a clean session log */
     FILE *lf = fopen(g_log_path, "w");
@@ -5963,6 +6389,7 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     LoadBridgeConfig();
     LoadOfflineInventory();
     LoadOfflineAnimations();
+    LoadOfflineBadges();
 
     /* Detect Looyh Hook alongside us (either d3d11.dll or chained looyh_dinput8.dll) */
     char check_path[MAX_PATH * 2];
@@ -6010,6 +6437,9 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_hook_inv_reset_ok = InstallInvResetHook();
     g_prog_sigs_ok = VerifyProgressionSignatures();
     g_badge_sigs_ok = VerifyBadgeSignatures();
+    g_sig_mark_ud_dirty_ok = VerifySignature("MarkUserDataDirty", ADDR_MARK_USERDATA_DIRTY,
+                                             SIG_MARK_USERDATA_DIRTY, SIG_MARK_USERDATA_DIRTY_LEN);
+    g_hook_badge_commit_ok = InstallBadgeCommitHook();
     g_acc_sigs_ok = VerifyAccessoriesSignatures();
     g_wardrobe_sigs_ok = VerifyWardrobeSignatures();
     g_sig_deferred_switch_ok = VerifySignature("DeferredClearStackSwitchTo",
@@ -6031,13 +6461,13 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
                            g_hook_prelude_practice_ok && g_hook_story_practice_ok &&
                            g_hook_ws_load_ok && g_hook_season_clamp_ok);
     if (g_hook_gamemode_ok && g_hook_cart_ok && g_hook_anim_sync_ok && g_hook_inv_reset_ok &&
-        g_hook_tattoo_provider_ok && g_hook_tattoo_live_ok && all_practice_ok) {
+        g_hook_badge_commit_ok && g_hook_tattoo_provider_ok && g_hook_tattoo_live_ok && all_practice_ok) {
         snprintf(g_last_status, sizeof(g_last_status),
-                 "Bridge active (Cutscene + Cart + Anim/Inv + Live Tattoo + Practice96 Hooks OK)");
+                 "Bridge active (Cutscene + Cart + Anim/Inv + BadgeCommit + Live Tattoo + Practice96 OK)");
     } else if (g_hook_gamemode_ok && g_hook_cart_ok) {
         snprintf(g_last_status, sizeof(g_last_status),
-                 "Bridge active (Cutscene + Cart OK; Anim=%d InvReset=%d Tat=%d/%d Practice96=%d/%d/%d/%d/%d/%d)",
-                 g_hook_anim_sync_ok, g_hook_inv_reset_ok,
+                 "Bridge active (Cutscene + Cart OK; Anim=%d InvReset=%d Badge=%d Tat=%d/%d Practice96=%d/%d/%d/%d/%d/%d)",
+                 g_hook_anim_sync_ok, g_hook_inv_reset_ok, g_hook_badge_commit_ok,
                  g_hook_tattoo_provider_ok, g_hook_tattoo_live_ok,
                  g_hook_netmode_ok, g_hook_tkworld_activate_ok,
                  g_hook_prelude_practice_ok, g_hook_story_practice_ok,
@@ -6067,6 +6497,9 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
         if (mode == 0) {
             InterlockedExchange(&g_wardrobe_unlocked_once, 0);
             InterlockedExchange(&g_wardrobe_state_written_once, 0);
+            InterlockedExchange(&g_saved_badges_applied_once, 0L);
+            InterlockedExchange(&g_live_badges_equipped, 0L);
+            InterlockedExchange(&g_live_badges_pts, 0L);
         } else if (g_wardrobe_sigs_ok &&
                    (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
             if (InterlockedCompareExchange(&g_wardrobe_catalog_force_export, 0, 0) != 0 ||

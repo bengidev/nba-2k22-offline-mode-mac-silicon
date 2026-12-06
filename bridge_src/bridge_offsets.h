@@ -116,6 +116,7 @@ static const uint8_t SIG_RESET_USER_INVENTORY[SIG_RESET_USER_INVENTORY_LEN] = {
 
 #define OFF_CD_PROG_BASE        0x17958
 #define OFF_CD_PROG_POS         0x17958U /* int32_t (0..4: PG..C) */
+#define OFF_CD_BADGE_LEVELS     0x17a00U /* uint8_t[99]: equipped badge levels (0..4) */
 #define OFF_CD_BADGE_EARNED     0x17a64  /* uint16_t[9] */
 #define OFF_CD_BADGE_PROGRESS   0x17a78  /* uint32_t[9] */
 #define OFF_CD_BADGE_EXTRA      0x17a9c  /* uint16_t[9] */
@@ -528,6 +529,7 @@ static const uint8_t SIG_GET_CONTENT_SEASON[SIG_GET_CONTENT_SEASON_LEN] = {
 #define OFF_PD_MYPLAYER_DATA            0xe0U    /* MYPLAYER_DATA* */
 #define OFF_PD_ARCHETYPE_BITS           0x368U   /* bits 7..11 = archetype (0..31) */
 #define PLAYERDATA_ACCESSORY_MIN_SIZE   0x380U
+#define PLAYERDATA_BADGE_MIN_SIZE       0x4f0U   /* PLAYERDATA badge bitfields span 0x4bb..0x4e2 */
 #define OFF_MPD_ENDGAME_PROGRESS        0x54U    /* float */
 
 #define ADDR_PTR_MODE_CTX               0x146327f58ULL
@@ -628,6 +630,42 @@ static const uint8_t SIG_GET_MAX_BADGE_LEVEL[SIG_GET_MAX_BADGE_LEVEL_LEN] = {
 static const uint8_t SIG_GET_BADGE_LEVEL_COST[SIG_GET_BADGE_LEVEL_COST_LEN] = {
     0x33, 0xC0, 0x44, 0x8D, 0x4A, 0x01, 0x41, 0x3A,
     0xD0, 0x7F, 0x45, 0x45, 0x3A, 0xC8, 0x7F, 0x7F
+};
+
+/* Badge commit & sync helpers (offline badge equip persistence) */
+#define ADDR_BADGE_PROCESS_LEVEL_CHANGES    0x141212da0ULL
+#define SIG_BADGE_PROCESS_LEVEL_CHANGES_LEN 15
+static const uint8_t SIG_BADGE_PROCESS_LEVEL_CHANGES[SIG_BADGE_PROCESS_LEVEL_CHANGES_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+    0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18
+};
+
+#define ADDR_BADGE_SET_LEVEL                0x141222470ULL
+#define SIG_BADGE_SET_LEVEL_LEN             16
+static const uint8_t SIG_BADGE_SET_LEVEL[SIG_BADGE_SET_LEVEL_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+    0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x41
+};
+
+#define ADDR_BADGE_SET_PD_LEVEL             0x141222310ULL
+#define SIG_BADGE_SET_PD_LEVEL_LEN          16
+static const uint8_t SIG_BADGE_SET_PD_LEVEL[SIG_BADGE_SET_PD_LEVEL_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
+};
+
+#define ADDR_PD_GET_BADGE_LEVEL             0x14097c0c0ULL
+#define SIG_PD_GET_BADGE_LEVEL_LEN          16
+static const uint8_t SIG_PD_GET_BADGE_LEVEL[SIG_PD_GET_BADGE_LEVEL_LEN] = {
+    0x45, 0x32, 0xC9, 0x45, 0x33, 0xD2, 0x83, 0xFA,
+    0x62, 0x0F, 0x87, 0x12, 0x06, 0x00, 0x00, 0x48
+};
+
+#define ADDR_SYNC_PROG_TO_PD                0x141210390ULL
+#define SIG_SYNC_PROG_TO_PD_LEN             16
+static const uint8_t SIG_SYNC_PROG_TO_PD[SIG_SYNC_PROG_TO_PD_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
+    0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57
 };
 
 /* Game modes */
