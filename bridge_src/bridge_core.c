@@ -32,6 +32,11 @@ static char g_acc_persist_path[MAX_PATH * 2] = {0};
 static char g_acc_cmd_path[MAX_PATH * 2] = {0};
 static char g_acc_state_path[MAX_PATH * 2] = {0};
 static char g_acc_state_tmp_path[MAX_PATH * 2] = {0};
+static char g_wardrobe_catalog_path[MAX_PATH * 2] = {0};
+static char g_wardrobe_catalog_tmp_path[MAX_PATH * 2] = {0};
+static char g_wardrobe_state_path[MAX_PATH * 2] = {0};
+static char g_wardrobe_state_tmp_path[MAX_PATH * 2] = {0};
+static char g_wardrobe_cmd_path[MAX_PATH * 2] = {0};
 
 static int g_hook_gamemode_ok = 0;
 static int g_sig_validate_clothes_ok = 0;
@@ -43,6 +48,8 @@ static int g_hook_tattoo_provider_ok = 0;
 static int g_hook_tattoo_live_ok = 0;
 static int g_hook_netmode_ok = 0;
 static int g_hook_tkworld_activate_ok = 0;
+static int g_hook_tkworld_deactivate_ok = 0;
+static int g_sig_deferred_switch_ok = 0;
 static int g_hook_prelude_practice_ok = 0;
 static int g_hook_story_practice_ok = 0;
 static int g_hook_ws_load_ok = 0;
@@ -50,6 +57,7 @@ static int g_hook_season_clamp_ok = 0;
 static int g_prog_sigs_ok = 0;
 static int g_badge_sigs_ok = 0;
 static int g_acc_sigs_ok = 0;
+static int g_wardrobe_sigs_ok = 0;
 static int g_looyh_dinput8_chained = 0;
 static int g_looyh_d3d11_present = 0;
 static int g_nba2k_hook_loaded = 0;
@@ -67,7 +75,9 @@ static BridgeConfig g_cfg = {
     .auto_max_badges = 0,
     .offline_store_purchase = 1,
     .offline_practice_fix = 1,
-    .max_all_include_ovr = 1
+    .max_all_include_ovr = 1,
+    .offline_neighborhood_guard = 1,
+    .auto_unlock_wardrobe = 1
 };
 
 /* Lock-free counters updated in Hook_GameMode_GetMode & Hook_CartUpdateState */
@@ -91,6 +101,32 @@ static volatile LONG g_netmode_logged_other = 0;
 static volatile LONG g_season_last_orig = 0;
 static volatile LONG64 g_season_clamped_count = 0;
 static volatile LONG g_season_clamp_logged = 0;
+static volatile LONG64 g_neighborhood_blocks = 0;
+static volatile LONG64 g_story_event_heals = 0;
+
+static volatile LONG g_wardrobe_unlocked_once = 0;
+static volatile LONG g_wardrobe_catalog_written = 0;
+static volatile LONG g_wardrobe_catalog_force_export = 0;
+static volatile LONG g_wardrobe_state_written_once = 0;
+static volatile LONG g_wardrobe_wearable_total = 0;
+static volatile LONG g_wardrobe_unlocked_count = 0;
+static volatile LONG g_wardrobe_user_inv_count = 0;
+static volatile LONG g_wardrobe_req_mode = 0; /* 0=idle, 1=unlock+snapshot, 2=snapshot, 3=equip, 4=unequip */
+static volatile LONG g_wardrobe_done_seq = 0;
+static volatile LONG g_wardrobe_last_ok = 0;
+static uint32_t g_wardrobe_req_crc = 0;
+static uint32_t g_wardrobe_req_slot_crc = 0;
+static int      g_wardrobe_req_closet = -1;
+static char     g_wardrobe_result_msg[192] = {0};
+
+static int IsMyPlayerUserDataReady(void);
+static int IsWearableStoreItemPtr(const uint8_t *it, uint32_t *out_crc, uint8_t *out_slot, int *out_is_shoe);
+static int UnlockWardrobeOwnedBitsMainThread(void);
+static int ExportWardrobeCatalogWorkerThread(void);
+static void SnapshotWardrobeEquippedMainThread(void);
+static int GetRealGameMode(void);
+static uintptr_t GetCareerDataPtr(void);
+static void ApplyValidateClothesBypass(int enable);
 
 #define MAX_SAVED_STORE_CRCS 2048
 #define MAX_SAVED_ANIM_CRCS  2048
@@ -334,7 +370,8 @@ static int Hook_GameMode_GetMode(void) {
     uint64_t mgr = *(const volatile uint64_t*)ADDR_PTR_GAMEMODE_MGR;
     int mode = mgr ? *(const volatile int*)(uintptr_t)(mgr + OFF_GAMEMODE_CURRENT) : 0;
 
-    if ((g_prog_sigs_ok || g_badge_sigs_ok || g_acc_sigs_ok) &&
+    if ((g_prog_sigs_ok || g_badge_sigs_ok || g_acc_sigs_ok ||
+         g_wardrobe_sigs_ok || g_cfg.offline_neighborhood_guard) &&
         (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
         ServiceMainThreadProgressionTasks(mode);
     }
@@ -1865,6 +1902,8 @@ static uintptr_t GetCareerCurrencyObjPtr(void) {
 /* Offline Practice & TK_WORLD hooks + diagnostics */
 typedef uint32_t* (*FnGetArenaNetMode)(void *self, uint32_t *out, int arena_id);
 typedef void      (*FnTkWorldActivateMenu)(void);
+typedef void      (*FnTkWorldDeactivateMenu)(void *menu_ctx);
+typedef void      (*FnDeferredClearStackSwitchTo)(uint32_t menu_hash, uint32_t file_crc, uint32_t line);
 typedef uint64_t  (*FnPreludeGoToPractice)(void);
 typedef uint64_t  (*FnStoryGoToPractice)(void *a1, void *a2, void *a3, void *a4);
 typedef int       (*FnWsIsLoadFinished)(void *ws);
@@ -1883,6 +1922,8 @@ static FnGetArenaNetMode     g_orig_get_arena_net_mode = NULL;
 static void                 *g_netmode_trampoline = NULL;
 static FnTkWorldActivateMenu g_orig_tkworld_activate_menu = NULL;
 static void                 *g_tkworld_activate_trampoline = NULL;
+static FnTkWorldDeactivateMenu g_orig_tkworld_deactivate = NULL;
+static void                 *g_tkworld_deactivate_trampoline = NULL;
 static FnPreludeGoToPractice g_orig_prelude_go_to_practice = NULL;
 static void                 *g_prelude_practice_trampoline = NULL;
 static FnStoryGoToPractice   g_orig_story_go_to_practice = NULL;
@@ -2016,9 +2057,10 @@ static void Hook_TkWorld_ActivateMenu(void) {
     uintptr_t cd = GetCareerDataPtr();
     int story_valid = 0;
     uint8_t practice_avail = 0, prelude_over = 0, college_practice = 0;
-    uint32_t story_next = 0;
+    uint32_t story_next = 0, story_ev = 0;
     if (cd != 0) {
         SafeReadU8(cd + OFF_CD_PRACTICE_AVAIL, &practice_avail);
+        SafeReadU32(cd + OFF_CD_STORY_EVENT, &story_ev);
         uintptr_t sd = cd + OFF_CD_STORY_DATA;
         if (SafeReadU8(sd + OFF_SD_PRELUDE_OVER, &prelude_over) &&
             SafeReadU8(sd + OFF_SD_COLLEGE_PRACTICE, &college_practice) &&
@@ -2036,13 +2078,46 @@ static void Hook_TkWorld_ActivateMenu(void) {
     }
 
     int is_practice_route = req_pending ||
+        (has_desired != 0 && desired_loc == ARENA_ID_TEAM_PRACTICE) ||
+        (has_desired == 0 && arena_id == ARENA_ID_TEAM_PRACTICE) ||
         (story_valid && (story_next == 0x2fU ||
                          (prelude_over == 0U && college_practice == 1U && story_next != 0x0fU)));
 
-    BridgeLog("TKWORLD ActivateMenu PRE: desired=%d has=%d arena=%d act=%d err=%d force1=%d prof=%d req=%d route_practice=%d next=0x%x col_prac=%u prel=%u avail=%u",
+    int is_neighborhood_route = (!is_practice_route &&
+        (desired_loc == ARENA_ID_NEIGHBORHOOD ||
+         desired_loc == ARENA_ID_NEIGHBORHOOD_INTRO ||
+         arena_id == ARENA_ID_NEIGHBORHOOD ||
+         arena_id == ARENA_ID_NEIGHBORHOOD_INTRO ||
+         story_ev == STORY_EVENT_NEIGHBORHOOD));
+
+    BridgeLog("TKWORLD ActivateMenu PRE: desired=%d has=%d arena=%d act=%d err=%d force1=%d prof=%d req=%d route_practice=%d route_nbh=%d ev=0x%x next=0x%x col_prac=%u prel=%u avail=%u",
               (int)desired_loc, (int)has_desired, (int)arena_id, (int)activated, (int)online_err,
-              (int)force_loc1, prof_state, req_pending, is_practice_route,
-              (unsigned)story_next, (unsigned)college_practice, (unsigned)prelude_over, (unsigned)practice_avail);
+              (int)force_loc1, prof_state, req_pending, is_practice_route, is_neighborhood_route,
+              (unsigned)story_ev, (unsigned)story_next, (unsigned)college_practice, (unsigned)prelude_over, (unsigned)practice_avail);
+
+    int cur_mode = GetRealGameMode();
+    if (g_cfg.offline_neighborhood_guard &&
+        (cur_mode == GAMEMODE_MYCAREER || cur_mode == GAMEMODE_CAREEROFFLINE || cur_mode == 0) &&
+        is_neighborhood_route) {
+        if (cd != 0 && story_ev == STORY_EVENT_NEIGHBORHOOD) {
+            SafeWriteU32(cd + OFF_CD_STORY_EVENT, STORY_EVENT_OFFLINE_HUB);
+            InterlockedIncrement64(&g_story_event_heals);
+        }
+        SafeWriteU32(ADDR_TKWORLD_HAS_DESIRED_LOC, 0U);
+        SafeWriteU32(ADDR_TKWORLD_ONLINE_ERR, 0U);
+        SafeWriteU32(ADDR_TKWORLD_ACTIVATED, 0U);
+        SafeWriteU32(ADDR_TKWORLD_STATE, 0U);
+        InterlockedIncrement64(&g_neighborhood_blocks);
+        BridgeLog("GUARD: Blocked online-only Neighborhood (desired=%d arena=%d ev=0x%x) in Offline MyCAREER -> returning to Hub 0x%08x",
+                  (int)desired_loc, (int)arena_id, (unsigned)story_ev, (unsigned)MENU_HASH_MYCAREER_HUB);
+        if (g_sig_deferred_switch_ok) {
+            ((FnDeferredClearStackSwitchTo)ADDR_DEFERRED_CLEAR_STACK_SWITCH)(
+                MENU_HASH_MYCAREER_HUB, 0x7f8d8ff9U, 0x18cU);
+        }
+        snprintf(g_last_status, sizeof(g_last_status),
+                 "Neighborhood is online-only; returned safely to Offline MyCAREER Hub (Practice Facility still works)");
+        return;
+    }
 
     if (g_cfg.offline_practice_fix && is_practice_route) {
         SafeWriteU32(ADDR_TKWORLD_HAS_DESIRED_LOC, 1U);
@@ -2084,6 +2159,41 @@ static void Hook_TkWorld_ActivateMenu(void) {
 
     BridgeLog("TKWORLD ActivateMenu POST: desired=%d arena=%d act=%d err=%d",
               (int)desired_loc, (int)arena_id, (int)activated, (int)online_err);
+}
+
+__attribute__((noinline))
+static void Hook_TkWorld_DeactivateMenu(void *menu_ctx) {
+    uintptr_t ra = (uintptr_t)__builtin_return_address(0);
+    int32_t tk_state = 0, arena_id = 0, ws_m = -1;
+    uint32_t ev = 0;
+    SafeReadI32(ADDR_TKWORLD_STATE, &tk_state);
+    SafeReadI32(ADDR_TKWORLD_ARENA_ID, &arena_id);
+    uint64_t ws = 0;
+    if (SafeReadU64(ADDR_PTR_TKWORLD, &ws) && ws != 0) {
+        SafeReadI32((uintptr_t)ws + OFF_WS_MSTATE, &ws_m);
+    }
+    uintptr_t cd = GetCareerDataPtr();
+    if (cd != 0) {
+        SafeReadU32(cd + OFF_CD_STORY_EVENT, &ev);
+    }
+    int real_mode = GetRealGameMode();
+    BridgeLog("TKWORLD DeactivateMenu: ra=0x%llx st=%d arena=%d ws=%d ev=0x%x mode=%d",
+              (unsigned long long)ra, (int)tk_state, (int)arena_id, (int)ws_m, (unsigned)ev, real_mode);
+    g_orig_tkworld_deactivate(menu_ctx);
+}
+
+static int InstallTkWorldDeactivateHook(void) {
+    if (!VerifySignature("TkWorld_DeactivateMenu", ADDR_TKWORLD_DEACTIVATE,
+                         SIG_TKWORLD_DEACTIVATE, SIG_TKWORLD_DEACTIVATE_LEN)) {
+        return 0;
+    }
+    if (!InstallRawTrampolineHook("TkWorld_DeactivateMenu", ADDR_TKWORLD_DEACTIVATE,
+                                  SIG_TKWORLD_DEACTIVATE, SIG_TKWORLD_DEACTIVATE_LEN,
+                                  (const void*)&Hook_TkWorld_DeactivateMenu, &g_tkworld_deactivate_trampoline)) {
+        return 0;
+    }
+    g_orig_tkworld_deactivate = (FnTkWorldDeactivateMenu)g_tkworld_deactivate_trampoline;
+    return 1;
 }
 
 __attribute__((noinline))
@@ -3491,13 +3601,14 @@ static int WriteBitfieldLE(uintptr_t base, uint32_t off, uint8_t sb, uint8_t sz,
     return 1;
 }
 
-static int CollectMyPlayerPDsMainThread(uintptr_t cd, size_t min_size, int require_writable, uintptr_t out_pds[3]) {
-    uintptr_t candidates[3] = {0, 0, 0};
+static int CollectMyPlayerPDsMainThread(uintptr_t cd, size_t min_size, int require_writable, uintptr_t out_pds[4]) {
+    uintptr_t candidates[4] = {0, 0, 0, 0};
     uint64_t p1 = 0;
     if (SafeReadU64(ADDR_PTR_ACTIVE_MYPLAYER_PD, &p1) && p1 != 0) {
         candidates[0] = (uintptr_t)p1;
     }
-    if (candidates[0] == 0 && g_prog_sigs_ok) {
+    uint64_t mode_ctx = 0;
+    if (g_prog_sigs_ok && SafeReadU64(ADDR_PTR_MODE_CTX, &mode_ctx) && mode_ctx != 0) {
         uintptr_t p2 = (uintptr_t)((FnGetModeMyPlayerPD)ADDR_GET_MODE_MYPLAYER_PD)();
         if (p2 != 0) {
             candidates[1] = p2;
@@ -3520,12 +3631,13 @@ static int CollectMyPlayerPDsMainThread(uintptr_t cd, size_t min_size, int requi
             }
         }
     }
+    candidates[3] = IsMyPlayerUserDataReady() ? (uintptr_t)ADDR_USERDATA_MYPLAYER_BODY : 0;
 
     uint32_t cd_arch = 0;
     SafeReadU32(cd + OFF_CD_PROG_ARCHETYPE, &cd_arch);
 
     int count = 0;
-    for (int idx = 0; idx < 3; idx++) {
+    for (int idx = 0; idx < 4; idx++) {
         uintptr_t pd = candidates[idx];
         if (!pd) continue;
         int dup = 0;
@@ -3565,7 +3677,7 @@ static void SnapshotAccessoriesFromPDMainThread(uintptr_t pd, int pd_count) {
 }
 
 static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged, int try_lock) {
-    uintptr_t pds[3] = {0, 0, 0};
+    uintptr_t pds[4] = {0, 0, 0, 0};
     int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
     if (pd_count <= 0) {
         if (!quiet_if_unchanged) {
@@ -3625,12 +3737,13 @@ static void ApplySavedAccessoriesMainThread(uintptr_t cd, int quiet_if_unchanged
                  "Applied %d accessory field(s) across %d PlayerData (%d modified)",
                  local_count, pd_count, changed);
         InterlockedExchange(&g_acc_last_ok, 1);
-        BridgeLog("OK: %s (writes=%d)", g_acc_result_msg, written);
+        BridgeLog("OK: %s (writes=%d, pd0=0x%llx, pd_count=%d)",
+                  g_acc_result_msg, written, (unsigned long long)pds[0], pd_count);
     }
 }
 
 static void ClearAccessoriesMainThread(uintptr_t cd) {
-    uintptr_t pds[3] = {0, 0, 0};
+    uintptr_t pds[4] = {0, 0, 0, 0};
     int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
     if (pd_count <= 0) {
         snprintf(g_acc_result_msg, sizeof(g_acc_result_msg),
@@ -3921,23 +4034,625 @@ static int RefreshAccessoriesCommand(char *msg, size_t msg_sz) {
     return ok;
 }
 
+/* Native MyPLAYER Appearance Wardrobe (ONLINE_STORE_ITEM + USER_INVENTORY + MYPLAYER_EQUIP_DATA) */
+typedef void (*FnEquipStoreItem)(void *item, void *userdata_myplayer, int closet_idx,
+                                 uint8_t body_slot, int preview_only, int skip_conflict);
+typedef void (*FnUnequipAccessory)(void *userdata_myplayer, int closet_idx, uint32_t slot_crc);
+typedef void (*FnSyncEquipData)(void *userdata_myplayer);
+
+static int VerifyWardrobeSignatures(void) {
+    if (!VerifySignature("IsMainThread", ADDR_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD_LEN)) return 0;
+    if (!VerifySignature("FindOnlineStoreItemByCrc", ADDR_FIND_STORE_ITEM_BY_CRC,
+                         SIG_FIND_STORE_ITEM_BY_CRC, SIG_FIND_STORE_ITEM_BY_CRC_LEN)) return 0;
+    if (!VerifySignature("VecAppendSlot", ADDR_VEC_APPEND_SLOT,
+                         SIG_VEC_APPEND_SLOT, SIG_VEC_APPEND_SLOT_LEN)) return 0;
+    if (!VerifySignature("EquipStoreItem", ADDR_EQUIP_STORE_ITEM,
+                         SIG_EQUIP_STORE_ITEM, SIG_EQUIP_STORE_ITEM_LEN)) return 0;
+    if (!VerifySignature("UnequipAccessory", ADDR_UNEQUIP_ACCESSORY,
+                         SIG_UNEQUIP_ACCESSORY, SIG_UNEQUIP_ACCESSORY_LEN)) return 0;
+    if (!VerifySignature("SyncEquipData", ADDR_SYNC_EQUIP_DATA,
+                         SIG_SYNC_EQUIP_DATA, SIG_SYNC_EQUIP_DATA_LEN)) return 0;
+    if (!VerifySignature("MarkUserDataDirty", ADDR_MARK_USERDATA_DIRTY,
+                         SIG_MARK_USERDATA_DIRTY, SIG_MARK_USERDATA_DIRTY_LEN)) return 0;
+    BridgeLog("OK: Verified native MyPLAYER wardrobe & EquipData signatures");
+    return 1;
+}
+
+static void WriteJsonEscaped(FILE *f, const char *s) {
+    if (!f) return;
+    if (!s) {
+        fputs("\"\"", f);
+        return;
+    }
+    fputc('"', f);
+    for (const unsigned char *p = (const unsigned char*)s; *p; p++) {
+        unsigned char c = *p;
+        if (c == '"' || c == '\\') {
+            fputc('\\', f);
+            fputc((int)c, f);
+        } else if (c == '\t') {
+            fputs("\\t", f);
+        } else if (c == '\r' || c == '\n') {
+            fputc(' ', f);
+        } else if (c < 0x20U || c >= 0x7FU) {
+            fputc(' ', f);
+        } else {
+            fputc((int)c, f);
+        }
+    }
+    fputc('"', f);
+}
+
+static void SafeReadCstrBounded(uintptr_t ptr, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    dst[0] = '\0';
+    if (ptr < 0x10000ULL) return;
+    size_t i = 0;
+    while (i + 1 < dst_sz) {
+        if (!IsReadablePtr(ptr + i, 1)) break;
+        unsigned char c = *(const volatile unsigned char*)(ptr + i);
+        if (c == '\0') break;
+        dst[i++] = (c >= 0x20U && c < 0x7FU) ? (char)c : ' ';
+    }
+    dst[i] = '\0';
+}
+
+static void FormatWardrobeAssetName(const char *asset, char *dst, size_t dst_sz) {
+    if (!dst || dst_sz == 0) return;
+    dst[0] = '\0';
+    if (!asset || !asset[0]) return;
+
+    const char *base = asset;
+    for (const char *s = asset; *s; s++) {
+        if (*s == '/' || *s == '\\') {
+            base = s + 1;
+        }
+    }
+    if (_strnicmp(base, "acc_", 4) == 0) {
+        base += 4;
+    }
+
+    size_t out = 0;
+    int new_word = 1;
+    for (const char *p = base; *p && *p != '.' && out + 1 < dst_sz; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '_') {
+            if (out > 0 && dst[out - 1] != ' ') {
+                dst[out++] = ' ';
+            }
+            new_word = 1;
+        } else {
+            if (new_word && islower(c)) {
+                c = (unsigned char)toupper(c);
+            }
+            dst[out++] = (char)c;
+            new_word = (c == '-' || c == ' ');
+        }
+    }
+    while (out > 0 && dst[out - 1] == ' ') {
+        out--;
+    }
+    dst[out] = '\0';
+}
+
+static int IsWearableStoreItemPtr(const uint8_t *it, uint32_t *out_crc,
+                                  uint8_t *out_slot, int *out_is_shoe) {
+    uint32_t crc = *(const volatile uint32_t*)(it + OFF_STORE_ITEM_CRC);
+    if (crc == 0U) return 0;
+    uint32_t type_flags = *(const volatile uint32_t*)(it + OFF_STORE_ITEM_TYPE_FLAGS);
+    if (((type_flags >> 11) & 0x1fU) != 0U) return 0; /* exclude hair/grooming */
+    uint64_t asset_ptr = *(const volatile uint64_t*)(it + OFF_STORE_ITEM_ASSET_PTR);
+    uint32_t shoe_crc = *(const volatile uint32_t*)(it + OFF_STORE_ITEM_SHOE_CRC);
+    uint8_t body_slot = *(const volatile uint8_t*)(it + OFF_STORE_ITEM_BODY_SLOT);
+    int is_shoe = ((type_flags & STORE_ITEM_TYPE_MASK) == STORE_ITEM_TYPE_SHOES);
+    int is_wearable = ((body_slot >= 1U && body_slot <= 35U && asset_ptr != 0ULL) ||
+                       (is_shoe && (asset_ptr != 0ULL || shoe_crc != 0U)));
+    if (!is_wearable) return 0;
+    if (out_crc) *out_crc = crc;
+    if (out_slot) *out_slot = body_slot;
+    if (out_is_shoe) *out_is_shoe = is_shoe;
+    return 1;
+}
+
+static int UnlockWardrobeOwnedBitsMainThread(void) {
+    if (!g_wardrobe_sigs_ok) return 0;
+
+    uint32_t item_count_u32 = 0;
+    uint64_t item_array = 0;
+    uint32_t db_count = 0;
+    uint64_t db_table = 0;
+    if (!SafeReadU32(ADDR_STORE_ITEM_COUNT, &item_count_u32)) return 0;
+    int32_t item_count = (int32_t)item_count_u32;
+    if (item_count <= 0 || item_count > 200000) return 0;
+    if (!SafeReadU64(ADDR_STORE_ITEM_ARRAY, &item_array) || item_array == 0) return 0;
+    if (!SafeReadU32(ADDR_STORE_DB_COUNT, &db_count) || (int32_t)db_count <= 0) return 0;
+    if (!SafeReadU64(ADDR_STORE_DB_TABLE, &db_table) || db_table == 0) return 0;
+
+    size_t total_bytes = (size_t)item_count * STORE_ITEM_STRIDE;
+    if (!IsReadablePtr((uintptr_t)item_array, total_bytes)) return 0;
+
+    int array_writable = IsWritablePtr((uintptr_t)item_array, total_bytes);
+    int wearable_total = 0;
+    int flipped_count = 0;
+
+    for (int32_t idx = 0; idx < item_count; idx++) {
+        const uint8_t *it = (const uint8_t*)(uintptr_t)item_array + (size_t)idx * STORE_ITEM_STRIDE;
+        uint32_t crc = 0;
+        uint8_t body_slot = 0;
+        int is_shoe = 0;
+        if (!IsWearableStoreItemPtr(it, &crc, &body_slot, &is_shoe)) continue;
+
+        wearable_total++;
+
+        if (array_writable) {
+            uint32_t flags = *(const volatile uint32_t*)(it + OFF_STORE_ITEM_OWNED_FLAGS);
+            if (((flags >> 25) & 0x7FU) == 0U) {
+                *(volatile uint32_t*)(uintptr_t)(it + OFF_STORE_ITEM_OWNED_FLAGS) =
+                    (flags & 0x01FFFFFFU) | (1U << 25);
+                flipped_count++;
+            }
+        } else {
+            uint32_t flags = 0;
+            uintptr_t flag_addr = (uintptr_t)it + OFF_STORE_ITEM_OWNED_FLAGS;
+            if (SafeReadU32(flag_addr, &flags) && ((flags >> 25) & 0x7FU) == 0U) {
+                if (SafeWriteU32(flag_addr, (flags & 0x01FFFFFFU) | (1U << 25))) {
+                    flipped_count++;
+                }
+            }
+        }
+    }
+
+    int32_t vcount = 0;
+    uint64_t vec_ptr = 0;
+    if (SafeReadU64(ADDR_PTR_USER_INVENTORY, &vec_ptr) && vec_ptr != 0 &&
+        IsReadablePtr((uintptr_t)vec_ptr, sizeof(int32_t))) {
+        int32_t raw_vc = *(const volatile int32_t*)(uintptr_t)vec_ptr;
+        if (raw_vc >= 0 && raw_vc <= 300000) vcount = raw_vc;
+    }
+
+    InterlockedExchange(&g_wardrobe_wearable_total, (LONG)wearable_total);
+    InterlockedExchange(&g_wardrobe_unlocked_count, (LONG)wearable_total);
+    InterlockedExchange(&g_wardrobe_user_inv_count, (LONG)vcount);
+    InterlockedExchange(&g_wardrobe_unlocked_once, 1);
+
+    snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+             "Unlocked %d wearable store items (%d newly flipped; in-place owned flags; user_inv=%d)",
+             wearable_total, flipped_count, (int)vcount);
+    InterlockedExchange(&g_wardrobe_last_ok, 1);
+    BridgeLog("OK: %s", g_wardrobe_result_msg);
+    return 1;
+}
+
+static int ExportWardrobeCatalogWorkerThread(void) {
+    if (!g_wardrobe_sigs_ok) return 0;
+    if (!g_wardrobe_catalog_path[0] || !g_wardrobe_catalog_tmp_path[0]) return 0;
+
+    uint32_t item_count_u32 = 0;
+    uint64_t item_array = 0;
+    uint32_t db_count = 0;
+    uint64_t db_table = 0;
+    if (!SafeReadU32(ADDR_STORE_ITEM_COUNT, &item_count_u32)) return 0;
+    int32_t item_count = (int32_t)item_count_u32;
+    if (item_count <= 0 || item_count > 200000) return 0;
+    if (!SafeReadU64(ADDR_STORE_ITEM_ARRAY, &item_array) || item_array == 0) return 0;
+    if (!SafeReadU32(ADDR_STORE_DB_COUNT, &db_count) || (int32_t)db_count <= 0) return 0;
+    if (!SafeReadU64(ADDR_STORE_DB_TABLE, &db_table) || db_table == 0) return 0;
+
+    size_t total_bytes = (size_t)item_count * STORE_ITEM_STRIDE;
+    if (!IsReadablePtr((uintptr_t)item_array, total_bytes)) return 0;
+
+    FILE *cat_f = fopen(g_wardrobe_catalog_tmp_path, "wb");
+    if (!cat_f) return 0;
+    fprintf(cat_f, "{\n  \"ok\": true,\n  \"items\": [\n");
+
+    int cat_emitted = 0;
+    int aborted = 0;
+    for (int32_t idx = 0; idx < item_count; idx++) {
+        if ((idx & 255) == 0) {
+            uint64_t cur_arr = 0;
+            uint32_t cur_cnt = 0;
+            int mode = GetRealGameMode();
+            if (InterlockedCompareExchange(&g_stop_requested, 0, 0) != 0 ||
+                (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) ||
+                !SafeReadU64(ADDR_STORE_ITEM_ARRAY, &cur_arr) || cur_arr != item_array ||
+                !SafeReadU32(ADDR_STORE_ITEM_COUNT, &cur_cnt) || (int32_t)cur_cnt != item_count) {
+                aborted = 1;
+                break;
+            }
+        }
+        const uint8_t *it = (const uint8_t*)(uintptr_t)item_array + (size_t)idx * STORE_ITEM_STRIDE;
+        if (!IsReadablePtr((uintptr_t)it, STORE_ITEM_STRIDE)) {
+            aborted = 1;
+            break;
+        }
+        uint32_t crc = 0;
+        uint8_t body_slot = 0;
+        int is_shoe = 0;
+        if (!IsWearableStoreItemPtr(it, &crc, &body_slot, &is_shoe)) continue;
+
+        uint64_t asset_ptr = *(const volatile uint64_t*)(it + OFF_STORE_ITEM_ASSET_PTR);
+        char asset_buf[160];
+        char name_buf[128];
+        char cat_buf[65];
+        SafeReadCstrBounded((uintptr_t)asset_ptr, asset_buf, sizeof(asset_buf));
+        FormatWardrobeAssetName(asset_buf, name_buf, sizeof(name_buf));
+        memcpy(cat_buf, it + OFF_STORE_ITEM_CAT_STR, 64);
+        cat_buf[64] = '\0';
+
+        if (cat_emitted > 0) fputs(",\n", cat_f);
+        fprintf(cat_f, "    {\"crc\":\"0x%08X\",\"slot\":%u,\"shoe\":%s,\"name\":",
+                (unsigned)crc, (unsigned)body_slot, is_shoe ? "true" : "false");
+        WriteJsonEscaped(cat_f, name_buf[0] ? name_buf : (asset_buf[0] ? asset_buf : ""));
+        fputs(",\"asset\":", cat_f);
+        WriteJsonEscaped(cat_f, asset_buf);
+        fputs(",\"cat\":", cat_f);
+        WriteJsonEscaped(cat_f, cat_buf);
+        fputc('}', cat_f);
+        cat_emitted++;
+    }
+
+    if (aborted) {
+        fclose(cat_f);
+        DeleteFileA(g_wardrobe_catalog_tmp_path);
+        return 0;
+    }
+
+    fprintf(cat_f, "\n  ],\n  \"total\": %d\n}\n", cat_emitted);
+    fclose(cat_f);
+    if (MoveFileExA(g_wardrobe_catalog_tmp_path, g_wardrobe_catalog_path, MOVEFILE_REPLACE_EXISTING)) {
+        InterlockedExchange(&g_wardrobe_catalog_written, 1);
+        InterlockedExchange(&g_wardrobe_catalog_force_export, 0);
+        InterlockedExchange(&g_wardrobe_wearable_total, (LONG)cat_emitted);
+        BridgeLog("OK: Exported %d wearable item(s) to wardrobe_catalog.json (worker thread)", cat_emitted);
+        return 1;
+    }
+    return 0;
+}
+
+static void SnapshotWardrobeEquippedMainThread(void) {
+    if (!g_wardrobe_state_path[0] || !g_wardrobe_state_tmp_path[0]) return;
+    if (!IsMyPlayerUserDataReady()) return;
+    uintptr_t ud_body = (uintptr_t)ADDR_USERDATA_MYPLAYER_BODY;
+    if (!IsReadablePtr(ud_body + OFF_UD_EQUIP_DATA, 0x100U)) return;
+
+    char shoe_home[128] = {0}, shoe_away[128] = {0}, shoe_street[128] = {0};
+    SafeReadCstrBounded(ud_body + OFF_UD_SHOE_HOME, shoe_home, sizeof(shoe_home));
+    SafeReadCstrBounded(ud_body + OFF_UD_SHOE_AWAY, shoe_away, sizeof(shoe_away));
+    SafeReadCstrBounded(ud_body + OFF_UD_SHOE_STREET, shoe_street, sizeof(shoe_street));
+
+    FILE *f = fopen(g_wardrobe_state_tmp_path, "wb");
+    if (!f) return;
+
+    fprintf(f, "{\n  \"ok\": true,\n  \"shoes\": {\n    \"home\": ");
+    WriteJsonEscaped(f, shoe_home);
+    fputs(",\n    \"away\": ", f);
+    WriteJsonEscaped(f, shoe_away);
+    fputs(",\n    \"street\": ", f);
+    WriteJsonEscaped(f, shoe_street);
+    fputs("\n  },\n  \"closets\": {\n", f);
+
+    const int closets_to_dump[5] = {0, 1, 2, 3, 4};
+    for (int ci = 0; ci < 5; ci++) {
+        int c = closets_to_dump[ci];
+        uintptr_t closet_base = ud_body + OFF_UD_CLOSET_BASE + (size_t)c * UD_CLOSET_STRIDE;
+        fprintf(f, "    \"%d\": [", c);
+        int emitted = 0;
+        if (IsReadablePtr(closet_base, (size_t)UD_CLOSET_MAX_SLOTS * UD_ACC_ITEM_STRIDE)) {
+            for (int s = 0; s < UD_CLOSET_MAX_SLOTS; s++) {
+                const uint8_t *slot = (const uint8_t*)(closet_base + (size_t)s * UD_ACC_ITEM_STRIDE);
+                uint32_t flags = *(const volatile uint32_t*)(slot + OFF_ACC_ITEM_FLAGS);
+                if ((flags & 0x80000000U) == 0U) continue;
+                uint32_t item_crc = *(const volatile uint32_t*)(slot + OFF_ACC_ITEM_CRC);
+                uint32_t slot_crc = *(const volatile uint32_t*)(slot + OFF_ACC_ITEM_SLOT_CRC);
+                char asset_buf[96];
+                SafeReadCstrBounded((uintptr_t)(slot + OFF_ACC_ITEM_ASSET), asset_buf, sizeof(asset_buf));
+                fprintf(f, "%s\n      {\"slot_idx\":%d,\"slot_crc\":\"0x%08X\",\"item_crc\":\"0x%08X\",\"flags\":\"0x%08X\",\"asset\":",
+                        emitted ? "," : "", s, (unsigned)slot_crc, (unsigned)item_crc, (unsigned)flags);
+                WriteJsonEscaped(f, asset_buf);
+                fputc('}', f);
+                emitted++;
+            }
+        }
+        fprintf(f, "%s]%s\n", emitted ? "\n    " : "", (ci + 1 < 5) ? "," : "");
+    }
+    fputs("  }\n}\n", f);
+    fclose(f);
+    if (MoveFileExA(g_wardrobe_state_tmp_path, g_wardrobe_state_path, MOVEFILE_REPLACE_EXISTING)) {
+        InterlockedExchange(&g_wardrobe_state_written_once, 1);
+    }
+}
+
+static int EquipWardrobeCrcMainThread(uint32_t crc, int closet_idx) {
+    if (!g_wardrobe_sigs_ok || crc == 0U) {
+        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                 "Wardrobe equip unavailable (sigs=%d, crc=0x%08X)", g_wardrobe_sigs_ok, (unsigned)crc);
+        InterlockedExchange(&g_wardrobe_last_ok, 0);
+        return 0;
+    }
+
+    int targets[2] = {0, 0};
+    int n_targets = 0;
+    if (closet_idx == -1) {
+        targets[0] = 0;
+        targets[1] = 1;
+        n_targets = 2;
+    } else if (closet_idx >= 0 && closet_idx < UD_CLOSET_COUNT) {
+        targets[0] = closet_idx;
+        n_targets = 1;
+    } else {
+        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                 "Invalid closet index %d", closet_idx);
+        InterlockedExchange(&g_wardrobe_last_ok, 0);
+        return 0;
+    }
+
+    uint32_t db_count = 0;
+    uint64_t db_table = 0;
+    uintptr_t ud_body = (uintptr_t)ADDR_USERDATA_MYPLAYER_BODY;
+    if (!IsMyPlayerUserDataReady() ||
+        !SafeReadU32(ADDR_STORE_DB_COUNT, &db_count) || (int32_t)db_count <= 0 ||
+        !SafeReadU64(ADDR_STORE_DB_TABLE, &db_table) || db_table == 0 ||
+        !IsWritablePtr(ud_body + OFF_UD_EQUIP_DATA, 0x100U)) {
+        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                 "MYPLAYER_EQUIP_DATA or store DB not active yet");
+        InterlockedExchange(&g_wardrobe_last_ok, 0);
+        return 0;
+    }
+
+    void *item = ((FnFindOnlineStoreItemByCrc)ADDR_FIND_STORE_ITEM_BY_CRC)(crc);
+    if (!item || !IsReadablePtr((uintptr_t)item, STORE_ITEM_STRIDE)) {
+        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                 "Store item CRC 0x%08X not found", (unsigned)crc);
+        InterlockedExchange(&g_wardrobe_last_ok, 0);
+        return 0;
+    }
+
+    uint8_t body_slot = *(const volatile uint8_t*)((const uint8_t*)item + OFF_STORE_ITEM_BODY_SLOT);
+    uint32_t type_flags = *(const volatile uint32_t*)((const uint8_t*)item + OFF_STORE_ITEM_TYPE_FLAGS);
+    int is_shoe = ((type_flags & STORE_ITEM_TYPE_MASK) == STORE_ITEM_TYPE_SHOES);
+    if (is_shoe) {
+        uint64_t mode_ctx = 0;
+        if (!SafeReadU64(ADDR_PTR_MODE_CTX, &mode_ctx) || mode_ctx == 0) {
+            snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                     "Mode context not active yet for shoe equip (load MyCAREER Hub first)");
+            InterlockedExchange(&g_wardrobe_last_ok, 0);
+            return 0;
+        }
+    }
+
+    GrantOnlineStoreItemMainThread(crc, 0);
+    RecordOfflineStoreCrc(crc);
+    if (g_sig_validate_clothes_ok && !g_validate_clothes_bypassed) {
+        ApplyValidateClothesBypass(1);
+    }
+
+    BridgeLog("WARDROBE Equip PRE: crc=0x%08X slot=%u shoe=%d closet=%d body=0x%llx",
+              (unsigned)crc, (unsigned)body_slot, is_shoe, closet_idx, (unsigned long long)ud_body);
+
+    for (int i = 0; i < n_targets; i++) {
+        ((FnEquipStoreItem)ADDR_EQUIP_STORE_ITEM)(
+            item, (void*)ud_body, targets[i], body_slot, 0, 0);
+    }
+    ((FnSyncEquipData)ADDR_SYNC_EQUIP_DATA)((void*)ud_body);
+    ((FnMarkUserDataDirty)ADDR_MARK_USERDATA_DIRTY)((void*)(uintptr_t)ADDR_USERDATA_MYPLAYER, 1);
+
+    SnapshotWardrobeEquippedMainThread();
+
+    uint64_t vec_ptr = 0;
+    if (SafeReadU64(ADDR_PTR_USER_INVENTORY, &vec_ptr) && vec_ptr != 0 &&
+        IsReadablePtr((uintptr_t)vec_ptr, sizeof(int32_t))) {
+        int32_t vc = *(const volatile int32_t*)(uintptr_t)vec_ptr;
+        if (vc >= 0 && vc <= 300000) InterlockedExchange(&g_wardrobe_user_inv_count, (LONG)vc);
+    }
+
+    snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+             "Equipped CRC 0x%08X (slot=%u) into closet=%s and synced CareerData",
+             (unsigned)crc, (unsigned)body_slot, (closet_idx == -1) ? "Home+Away" :
+             (closet_idx == 0 ? "Home(0)" : (closet_idx == 1 ? "Away(1)" :
+              (closet_idx == 4 ? "Street(4)" : "Closet"))));
+    InterlockedExchange(&g_wardrobe_last_ok, 1);
+    BridgeLog("OK: %s", g_wardrobe_result_msg);
+    return 1;
+}
+
+static int UnequipWardrobeSlotMainThread(uint32_t slot_crc, int closet_idx) {
+    if (!g_wardrobe_sigs_ok || slot_crc == 0U) {
+        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                 "Wardrobe unequip unavailable");
+        InterlockedExchange(&g_wardrobe_last_ok, 0);
+        return 0;
+    }
+
+    int targets[2] = {0, 0};
+    int n_targets = 0;
+    if (closet_idx == -1) {
+        targets[0] = 0;
+        targets[1] = 1;
+        n_targets = 2;
+    } else if (closet_idx >= 0 && closet_idx < UD_CLOSET_COUNT) {
+        targets[0] = closet_idx;
+        n_targets = 1;
+    } else {
+        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                 "Invalid closet index %d", closet_idx);
+        InterlockedExchange(&g_wardrobe_last_ok, 0);
+        return 0;
+    }
+
+    uintptr_t ud_body = (uintptr_t)ADDR_USERDATA_MYPLAYER_BODY;
+    if (!IsMyPlayerUserDataReady() || !IsWritablePtr(ud_body + OFF_UD_EQUIP_DATA, 0x100U)) {
+        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                 "MYPLAYER_EQUIP_DATA not active yet");
+        InterlockedExchange(&g_wardrobe_last_ok, 0);
+        return 0;
+    }
+
+    BridgeLog("WARDROBE Unequip PRE: slot_crc=0x%08X closet=%d body=0x%llx",
+              (unsigned)slot_crc, closet_idx, (unsigned long long)ud_body);
+
+    for (int i = 0; i < n_targets; i++) {
+        ((FnUnequipAccessory)ADDR_UNEQUIP_ACCESSORY)((void*)ud_body, targets[i], slot_crc);
+    }
+    ((FnSyncEquipData)ADDR_SYNC_EQUIP_DATA)((void*)ud_body);
+    ((FnMarkUserDataDirty)ADDR_MARK_USERDATA_DIRTY)((void*)(uintptr_t)ADDR_USERDATA_MYPLAYER, 1);
+
+    SnapshotWardrobeEquippedMainThread();
+
+    snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+             "Unequipped slot 0x%08X from closet=%d and synced CareerData",
+             (unsigned)slot_crc, closet_idx);
+    InterlockedExchange(&g_wardrobe_last_ok, 1);
+    BridgeLog("OK: %s", g_wardrobe_result_msg);
+    return 1;
+}
+
+static int ParseWardrobeCmdFile(uint32_t *out_crc, uint32_t *out_slot_crc, int *out_closet) {
+    if (out_crc) *out_crc = 0U;
+    if (out_slot_crc) *out_slot_crc = 0U;
+    if (out_closet) *out_closet = -1;
+    if (!g_wardrobe_cmd_path[0]) return 0;
+    FILE *f = fopen(g_wardrobe_cmd_path, "r");
+    if (!f) return 0;
+
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0' || *p == '\r' || *p == '\n' || *p == '#') continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char key[32] = {0};
+        SanitizeToken(p, key, sizeof(key));
+        char *vp = eq + 1;
+        while (*vp == ' ' || *vp == '\t') vp++;
+        errno = 0;
+        char *endp = NULL;
+        if (strcmp(key, "crc") == 0 && out_crc) {
+            unsigned long v = strtoul(vp, &endp, 0);
+            if (errno == 0 && endp != vp) *out_crc = (uint32_t)v;
+        } else if (strcmp(key, "slot_crc") == 0 && out_slot_crc) {
+            unsigned long v = strtoul(vp, &endp, 0);
+            if (errno == 0 && endp != vp) *out_slot_crc = (uint32_t)v;
+        } else if (strcmp(key, "closet") == 0 && out_closet) {
+            long v = strtol(vp, &endp, 0);
+            if (errno == 0 && endp != vp && v >= -1L && v < (long)UD_CLOSET_COUNT) {
+                *out_closet = (int)v;
+            }
+        }
+    }
+    fclose(f);
+    return 1;
+}
+
+static int RequestWardrobeMainThread(LONG req_mode, char *msg, size_t msg_sz) {
+    if (!g_wardrobe_sigs_ok || !g_hook_gamemode_ok) {
+        snprintf(msg, msg_sz, "Native wardrobe bridge not active yet (restart NBA 2K22)");
+        return 0;
+    }
+    int mode = GetRealGameMode();
+    if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
+        snprintf(msg, msg_sz, "Load a MyCAREER save first for native wardrobe actions");
+        return 0;
+    }
+
+    LONG prev_seq = InterlockedCompareExchange(&g_wardrobe_done_seq, 0, 0);
+    InterlockedExchange(&g_wardrobe_req_mode, req_mode);
+
+    for (int iter = 0; iter < 80; iter++) {
+        if (InterlockedCompareExchange(&g_wardrobe_done_seq, 0, 0) != prev_seq) {
+            snprintf(msg, msg_sz, "%s", g_wardrobe_result_msg);
+            return (int)InterlockedCompareExchange(&g_wardrobe_last_ok, 0, 0);
+        }
+        Sleep(25);
+    }
+
+    InterlockedExchange(&g_wardrobe_req_mode, 0);
+    snprintf(msg, msg_sz, "Timed out waiting for game main thread");
+    return 0;
+}
+
+static int WardrobeUnlockCommand(char *msg, size_t msg_sz) {
+    return RequestWardrobeMainThread(1L, msg, msg_sz);
+}
+
+static int WardrobeRefreshCommand(char *msg, size_t msg_sz) {
+    return RequestWardrobeMainThread(2L, msg, msg_sz);
+}
+
+static int WardrobeEquipCommand(char *msg, size_t msg_sz) {
+    uint32_t crc = 0, slot_crc = 0;
+    int closet = -1;
+    if (!ParseWardrobeCmdFile(&crc, &slot_crc, &closet) || crc == 0U) {
+        snprintf(msg, msg_sz, "wardrobe_cmd.txt missing or invalid crc");
+        return 0;
+    }
+    g_wardrobe_req_crc = crc;
+    g_wardrobe_req_closet = closet;
+    return RequestWardrobeMainThread(3L, msg, msg_sz);
+}
+
+static int WardrobeUnequipCommand(char *msg, size_t msg_sz) {
+    uint32_t crc = 0, slot_crc = 0;
+    int closet = -1;
+    if (!ParseWardrobeCmdFile(&crc, &slot_crc, &closet) || slot_crc == 0U) {
+        snprintf(msg, msg_sz, "wardrobe_cmd.txt missing or invalid slot_crc");
+        return 0;
+    }
+    g_wardrobe_req_slot_crc = slot_crc;
+    g_wardrobe_req_closet = closet;
+    return RequestWardrobeMainThread(4L, msg, msg_sz);
+}
+
 __attribute__((noinline))
 static void ServiceMainThreadProgressionTasks(int mode) {
-    if ((!g_prog_sigs_ok && !g_badge_sigs_ok && !g_acc_sigs_ok) ||
+    if ((!g_prog_sigs_ok && !g_badge_sigs_ok && !g_acc_sigs_ok &&
+         !g_wardrobe_sigs_ok && !g_cfg.offline_neighborhood_guard) ||
         (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE)) {
         return;
     }
     LONG ovr_req = g_prog_sigs_ok ? InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0) : 0;
     LONG badge_req = g_badge_sigs_ok ? InterlockedCompareExchange(&g_badge_auto_req_pending, 0, 0) : 0;
     LONG acc_req = g_acc_sigs_ok ? InterlockedCompareExchange(&g_acc_req_mode, 0, 0) : 0;
+    LONG wardrobe_req = g_wardrobe_sigs_ok ? InterlockedCompareExchange(&g_wardrobe_req_mode, 0, 0) : 0;
     ULONGLONG now = GetTickCount64();
     int poll_due = (now >= (ULONGLONG)g_live_ovr_last_tick + 1000ULL);
-    if (!ovr_req && !badge_req && !acc_req && !poll_due) return;
+    if (!ovr_req && !badge_req && !acc_req && !wardrobe_req && !poll_due) return;
 
     if (InterlockedCompareExchange(&g_attr_max_in_progress, 1, 0) != 0) return;
 
     if (((FnIsMainThread)ADDR_IS_MAIN_THREAD)() != 0) {
         int handled_req = 0;
+        if (g_wardrobe_sigs_ok && InterlockedCompareExchange(&g_wardrobe_req_mode, 0, 0) != 0) {
+            LONG claimed = InterlockedExchange(&g_wardrobe_req_mode, 0);
+            if (claimed != 0) {
+                if (claimed == 1L) {
+                    if (UnlockWardrobeOwnedBitsMainThread()) {
+                        InterlockedExchange(&g_wardrobe_catalog_force_export, 1);
+                        SnapshotWardrobeEquippedMainThread();
+                    } else {
+                        snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                                 "Store catalog not initialized in memory yet (enter Locker or Store once)");
+                        InterlockedExchange(&g_wardrobe_last_ok, 0);
+                    }
+                } else if (claimed == 2L) {
+                    if (!InterlockedCompareExchange(&g_wardrobe_catalog_written, 0, 0)) {
+                        InterlockedExchange(&g_wardrobe_catalog_force_export, 1);
+                    }
+                    SnapshotWardrobeEquippedMainThread();
+                    snprintf(g_wardrobe_result_msg, sizeof(g_wardrobe_result_msg),
+                             "Refreshed live equipped wardrobe closets (%d unlocked)",
+                             (int)InterlockedCompareExchange(&g_wardrobe_unlocked_count, 0, 0));
+                    InterlockedExchange(&g_wardrobe_last_ok, 1);
+                } else if (claimed == 3L) {
+                    EquipWardrobeCrcMainThread(g_wardrobe_req_crc, g_wardrobe_req_closet);
+                } else if (claimed == 4L) {
+                    UnequipWardrobeSlotMainThread(g_wardrobe_req_slot_crc, g_wardrobe_req_closet);
+                }
+                handled_req = 1;
+                InterlockedIncrement(&g_wardrobe_done_seq);
+            }
+        }
         if (g_prog_sigs_ok && InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0) != 0) {
             LONG claimed = InterlockedExchange(&g_attr_max_req_mode, 0);
             if (claimed != 0) {
@@ -3964,7 +4679,7 @@ static void ServiceMainThreadProgressionTasks(int mode) {
                     } else if (claimed == 3L) {
                         ClearAccessoriesMainThread(cd);
                     } else {
-                        uintptr_t pds[3] = {0, 0, 0};
+                        uintptr_t pds[4] = {0, 0, 0, 0};
                         int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
                         if (pd_count > 0) {
                             SnapshotAccessoriesFromPDMainThread(pds[0], pd_count);
@@ -3991,6 +4706,32 @@ static void ServiceMainThreadProgressionTasks(int mode) {
             g_live_ovr_last_tick = (LONG64)now;
         } else if (poll_due) {
             g_live_ovr_last_tick = (LONG64)now;
+            if (g_wardrobe_sigs_ok && g_cfg.auto_unlock_wardrobe &&
+                InterlockedCompareExchange(&g_wardrobe_unlocked_once, 0, 0) == 0) {
+                UnlockWardrobeOwnedBitsMainThread();
+            }
+            if (g_wardrobe_sigs_ok &&
+                InterlockedCompareExchange(&g_wardrobe_state_written_once, 0, 0) == 0 &&
+                IsMyPlayerUserDataReady()) {
+                SnapshotWardrobeEquippedMainThread();
+            }
+            if (g_cfg.offline_neighborhood_guard &&
+                (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
+                uintptr_t cd_guard = GetCareerDataPtr();
+                if (cd_guard != 0) {
+                    uint32_t ev = 0;
+                    int32_t arena_id = 0, tk_act = 0;
+                    SafeReadU32(cd_guard + OFF_CD_STORY_EVENT, &ev);
+                    SafeReadI32(ADDR_TKWORLD_ARENA_ID, &arena_id);
+                    SafeReadI32(ADDR_TKWORLD_ACTIVATED, &tk_act);
+                    if (ev == STORY_EVENT_NEIGHBORHOOD && !(tk_act && arena_id == ARENA_ID_TEAM_PRACTICE)) {
+                        if (SafeWriteU32(cd_guard + OFF_CD_STORY_EVENT, STORY_EVENT_OFFLINE_HUB)) {
+                            InterlockedIncrement64(&g_story_event_heals);
+                            BridgeLog("INFO: Healed offline STORY_EVENT 0x0F -> 0x1E (prevented Neighborhood save lockout)");
+                        }
+                    }
+                }
+            }
             uintptr_t cd = 0;
             if (IsProgressionDataReady(&cd)) {
                 if (g_prog_sigs_ok) {
@@ -4003,7 +4744,7 @@ static void ServiceMainThreadProgressionTasks(int mode) {
                     RefreshLiveBadgeMetaMainThread(cd);
                 }
                 if (g_acc_sigs_ok) {
-                    uintptr_t pds[3] = {0, 0, 0};
+                    uintptr_t pds[4] = {0, 0, 0, 0};
                     int pd_count = CollectMyPlayerPDsMainThread(cd, PLAYERDATA_ACCESSORY_MIN_SIZE, 1, pds);
                     if (pd_count > 0) {
                         if (g_saved_acc_count > 0 &&
@@ -4364,7 +5105,9 @@ static void SaveBridgeConfig(void) {
         "  \"auto_max_badges\": %d,\n"
         "  \"offline_store_purchase\": %d,\n"
         "  \"offline_practice_fix\": %d,\n"
-        "  \"max_all_include_ovr\": %d\n"
+        "  \"max_all_include_ovr\": %d,\n"
+        "  \"offline_neighborhood_guard\": %d,\n"
+        "  \"auto_unlock_wardrobe\": %d\n"
         "}\n",
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
@@ -4375,7 +5118,9 @@ static void SaveBridgeConfig(void) {
         g_cfg.auto_max_badges ? 1 : 0,
         g_cfg.offline_store_purchase ? 1 : 0,
         g_cfg.offline_practice_fix ? 1 : 0,
-        g_cfg.max_all_include_ovr ? 1 : 0
+        g_cfg.max_all_include_ovr ? 1 : 0,
+        g_cfg.offline_neighborhood_guard ? 1 : 0,
+        g_cfg.auto_unlock_wardrobe ? 1 : 0
     );
     fclose(f);
     MoveFileExA(tmp, g_cfg_path, MOVEFILE_REPLACE_EXISTING);
@@ -4398,6 +5143,8 @@ static void LoadBridgeConfig(void) {
     if (JsonGetI64(txt, "offline_store_purchase", &v)) g_cfg.offline_store_purchase = (v != 0);
     if (JsonGetI64(txt, "offline_practice_fix", &v)) g_cfg.offline_practice_fix = (v != 0);
     if (JsonGetI64(txt, "max_all_include_ovr", &v)) g_cfg.max_all_include_ovr = (v != 0);
+    if (JsonGetI64(txt, "offline_neighborhood_guard", &v)) g_cfg.offline_neighborhood_guard = (v != 0);
+    if (JsonGetI64(txt, "auto_unlock_wardrobe", &v)) g_cfg.auto_unlock_wardrobe = (v != 0);
     free(txt);
 }
 
@@ -4435,6 +5182,8 @@ static void ProcessPendingCommand(void) {
         if (JsonGetI64(txt, "offline_store_purchase", &v)) g_cfg.offline_store_purchase = (v != 0);
         if (JsonGetI64(txt, "offline_practice_fix", &v)) g_cfg.offline_practice_fix = (v != 0);
         if (JsonGetI64(txt, "max_all_include_ovr", &v)) g_cfg.max_all_include_ovr = (v != 0);
+        if (JsonGetI64(txt, "offline_neighborhood_guard", &v)) g_cfg.offline_neighborhood_guard = (v != 0);
+        if (JsonGetI64(txt, "auto_unlock_wardrobe", &v)) g_cfg.auto_unlock_wardrobe = (v != 0);
         SaveBridgeConfig();
         snprintf(msg, sizeof(msg), "Configuration updated");
     } else if (strcmp(action, "set_sp") == 0) {
@@ -4547,6 +5296,14 @@ static void ProcessPendingCommand(void) {
         ClearAccessoriesCommand(msg, sizeof(msg));
     } else if (strcmp(action, "accessories_refresh") == 0) {
         RefreshAccessoriesCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "wardrobe_unlock") == 0) {
+        WardrobeUnlockCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "wardrobe_refresh") == 0) {
+        WardrobeRefreshCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "wardrobe_equip") == 0) {
+        WardrobeEquipCommand(msg, sizeof(msg));
+    } else if (strcmp(action, "wardrobe_unequip") == 0) {
+        WardrobeUnequipCommand(msg, sizeof(msg));
     } else {
         snprintf(msg, sizeof(msg), "Unknown action: %s", action);
     }
@@ -4765,12 +5522,16 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "  \"tkworld\": {\n"
         "    \"hook_netmode_ok\": %s,\n"
         "    \"hook_activate_ok\": %s,\n"
+        "    \"hook_deactivate_ok\": %s,\n"
+        "    \"sig_deferred_switch_ok\": %s,\n"
         "    \"hook_prelude_ok\": %s,\n"
         "    \"hook_story_ok\": %s,\n"
         "    \"hook_ws_load_ok\": %s,\n"
         "    \"hook_season_clamp_ok\": %s,\n"
         "    \"netmode_forced_offline\": %lld,\n"
         "    \"practice_routes_fixed\": %lld,\n"
+        "    \"neighborhood_blocks\": %lld,\n"
+        "    \"story_event_heals\": %lld,\n"
         "    \"season_last_orig\": %d,\n"
         "    \"season_clamped_count\": %lld,\n"
         "    \"tk_state\": %d,\n"
@@ -4806,12 +5567,16 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"college_practice_flag\": %d,\n",
         g_hook_netmode_ok ? "true" : "false",
         g_hook_tkworld_activate_ok ? "true" : "false",
+        g_hook_tkworld_deactivate_ok ? "true" : "false",
+        g_sig_deferred_switch_ok ? "true" : "false",
         g_hook_prelude_practice_ok ? "true" : "false",
         g_hook_story_practice_ok ? "true" : "false",
         g_hook_ws_load_ok ? "true" : "false",
         g_hook_season_clamp_ok ? "true" : "false",
         (long long)g_tkworld_netmode_forced_offline,
         (long long)g_practice_routes_fixed,
+        (long long)g_neighborhood_blocks,
+        (long long)g_story_event_heals,
         (int)InterlockedCompareExchange(&g_season_last_orig, 0, 0),
         (long long)g_season_clamped_count,
         (int)tk->tk_state,
@@ -4917,6 +5682,15 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"auto_apply\": %s,\n"
         "    \"active_preset\": \"%s\"\n"
         "  },\n"
+        "  \"wardrobe\": {\n"
+        "    \"sigs_ok\": %s,\n"
+        "    \"unlocked\": %s,\n"
+        "    \"wearable_total\": %d,\n"
+        "    \"unlocked_count\": %d,\n"
+        "    \"user_inv_count\": %d,\n"
+        "    \"catalog_ready\": %s,\n"
+        "    \"last_msg\": \"%s\"\n"
+        "  },\n"
         "  \"config\": {\n"
         "    \"cutscene_bridge\": %d,\n"
         "    \"bypass_validate_clothes\": %d,\n"
@@ -4927,7 +5701,9 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "    \"auto_max_badges\": %d,\n"
         "    \"offline_store_purchase\": %d,\n"
         "    \"offline_practice_fix\": %d,\n"
-        "    \"max_all_include_ovr\": %d\n"
+        "    \"max_all_include_ovr\": %d,\n"
+        "    \"offline_neighborhood_guard\": %d,\n"
+        "    \"auto_unlock_wardrobe\": %d\n"
         "  },\n"
         "  \"last_cmd_seq\": %lld,\n"
         "  \"last_status\": \"%s\"\n"
@@ -4978,6 +5754,13 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         g_saved_acc_count,
         g_saved_acc_auto_apply ? "true" : "false",
         g_saved_acc_preset,
+        g_wardrobe_sigs_ok ? "true" : "false",
+        (InterlockedCompareExchange(&g_wardrobe_unlocked_once, 0, 0) != 0) ? "true" : "false",
+        (int)InterlockedCompareExchange(&g_wardrobe_wearable_total, 0, 0),
+        (int)InterlockedCompareExchange(&g_wardrobe_unlocked_count, 0, 0),
+        (int)InterlockedCompareExchange(&g_wardrobe_user_inv_count, 0, 0),
+        (InterlockedCompareExchange(&g_wardrobe_catalog_written, 0, 0) != 0) ? "true" : "false",
+        g_wardrobe_result_msg,
         g_cfg.cutscene_bridge ? 1 : 0,
         g_cfg.bypass_validate_clothes ? 1 : 0,
         g_cfg.freeze_sp ? 1 : 0,
@@ -4988,6 +5771,8 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         g_cfg.offline_store_purchase ? 1 : 0,
         g_cfg.offline_practice_fix ? 1 : 0,
         g_cfg.max_all_include_ovr ? 1 : 0,
+        g_cfg.offline_neighborhood_guard ? 1 : 0,
+        g_cfg.auto_unlock_wardrobe ? 1 : 0,
         (long long)g_last_cmd_seq,
         g_last_status
     );
@@ -5020,6 +5805,11 @@ static void InitPaths(void) {
     snprintf(g_acc_cmd_path, sizeof(g_acc_cmd_path), "%.450s\\accessories_cmd.txt", g_bridge_dir);
     snprintf(g_acc_state_path, sizeof(g_acc_state_path), "%.450s\\accessories_state.json", g_bridge_dir);
     snprintf(g_acc_state_tmp_path, sizeof(g_acc_state_tmp_path), "%.450s\\accessories_state.json.tmp", g_bridge_dir);
+    snprintf(g_wardrobe_catalog_path, sizeof(g_wardrobe_catalog_path), "%.450s\\wardrobe_catalog.json", g_bridge_dir);
+    snprintf(g_wardrobe_catalog_tmp_path, sizeof(g_wardrobe_catalog_tmp_path), "%.450s\\wardrobe_catalog.json.tmp", g_bridge_dir);
+    snprintf(g_wardrobe_state_path, sizeof(g_wardrobe_state_path), "%.450s\\wardrobe_state.json", g_bridge_dir);
+    snprintf(g_wardrobe_state_tmp_path, sizeof(g_wardrobe_state_tmp_path), "%.450s\\wardrobe_state.json.tmp", g_bridge_dir);
+    snprintf(g_wardrobe_cmd_path, sizeof(g_wardrobe_cmd_path), "%.450s\\wardrobe_cmd.txt", g_bridge_dir);
 }
 
 static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
@@ -5098,11 +5888,17 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_prog_sigs_ok = VerifyProgressionSignatures();
     g_badge_sigs_ok = VerifyBadgeSignatures();
     g_acc_sigs_ok = VerifyAccessoriesSignatures();
+    g_wardrobe_sigs_ok = VerifyWardrobeSignatures();
+    g_sig_deferred_switch_ok = VerifySignature("DeferredClearStackSwitchTo",
+                                               ADDR_DEFERRED_CLEAR_STACK_SWITCH,
+                                               SIG_DEFERRED_CLEAR_STACK_SWITCH,
+                                               SIG_DEFERRED_CLEAR_STACK_SWITCH_LEN);
     InstallTattooHooks();
     LoadOfflineTattoos();
     LoadOfflineAccessories();
     g_hook_netmode_ok = InstallGetArenaNetModeHook();
     g_hook_tkworld_activate_ok = InstallTkWorldActivateHook();
+    g_hook_tkworld_deactivate_ok = InstallTkWorldDeactivateHook();
     g_hook_prelude_practice_ok = InstallPreludePracticeHook();
     g_hook_story_practice_ok = InstallStoryPracticeVtableHook();
     g_hook_ws_load_ok = InstallWsIsLoadFinishedHook();
@@ -5145,6 +5941,17 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
         }
 
         int mode = GetRealGameMode();
+        if (mode == 0) {
+            InterlockedExchange(&g_wardrobe_unlocked_once, 0);
+            InterlockedExchange(&g_wardrobe_state_written_once, 0);
+        } else if (g_wardrobe_sigs_ok &&
+                   (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
+            if (InterlockedCompareExchange(&g_wardrobe_catalog_force_export, 0, 0) != 0 ||
+                (g_cfg.auto_unlock_wardrobe &&
+                 InterlockedCompareExchange(&g_wardrobe_catalog_written, 0, 0) == 0)) {
+                ExportWardrobeCatalogWorkerThread();
+            }
+        }
         if (g_cfg.freeze_sp && (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
             char dummy[128];
             SetOfflineSP(g_cfg.freeze_sp_val, dummy, sizeof(dummy));

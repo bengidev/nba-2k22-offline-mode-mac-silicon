@@ -641,3 +641,169 @@ def get_schema_payload() -> dict[str, Any]:
             for p in ACCESSORY_PRESETS
         ],
     }
+
+
+CLOSET_LABELS: dict[int, str] = {
+    -1: "NBA Home + Away",
+    0: "NBA Home (0)",
+    1: "NBA Away (1)",
+    2: "Pro-Am Home (2)",
+    3: "Pro-Am Away (3)",
+    4: "Neighborhood / Street (4)",
+    5: "Street Alt (5)",
+    6: "Street Pad (6)",
+    7: "Cutscene (7)",
+}
+
+VALID_CLOSETS: frozenset[int] = frozenset(range(-1, 8))
+
+
+def parse_hex_u32(val: Any, *, field_name: str = "crc") -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"Invalid {field_name}: boolean not allowed")
+    if isinstance(val, (int, float)):
+        iv = int(val)
+    elif isinstance(val, str):
+        s = val.strip()
+        if not s:
+            raise ValueError(f"Empty {field_name}")
+        try:
+            iv = int(s, 0)
+        except ValueError as exc:
+            raise ValueError(f"Invalid {field_name}: {val!r}") from exc
+    else:
+        raise ValueError(f"Invalid {field_name}: {val!r}")
+    if iv <= 0 or iv > 0xFFFFFFFF:
+        raise ValueError(f"{field_name} out of uint32 nonzero range: {iv:#x}")
+    return iv
+
+
+def validate_closet_index(val: Any) -> int:
+    if isinstance(val, bool):
+        raise ValueError("Invalid closet index: boolean")
+    try:
+        iv = int(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Invalid closet index: {val!r}") from exc
+    if iv not in VALID_CLOSETS:
+        raise ValueError(f"Closet index out of range ({iv}; allowed -1..7)")
+    return iv
+
+
+def format_wardrobe_cmd_file(
+    *,
+    crc: int | None = None,
+    slot_crc: int | None = None,
+    closet: int = -1,
+) -> str:
+    c = validate_closet_index(closet)
+    lines: list[str] = [f"closet={c}"]
+    if crc is not None:
+        lines.append(f"crc=0x{parse_hex_u32(crc, field_name='crc'):08X}")
+    if slot_crc is not None:
+        lines.append(f"slot_crc=0x{parse_hex_u32(slot_crc, field_name='slot_crc'):08X}")
+    return "\n".join(lines) + "\n"
+
+
+def _is_raw_iff_path(val: str) -> bool:
+    low = val.strip().lower()
+    if not low:
+        return True
+    return (
+        low.startswith("store/thumbnails/")
+        or low.startswith("shoes/win64/")
+        or low.endswith(".iff")
+    )
+
+
+def humanize_wardrobe_name(name: str, asset: str = "") -> str:
+    raw_name = str(name or "").strip()
+    raw_asset = str(asset or "").strip()
+    if raw_name and not _is_raw_iff_path(raw_name):
+        return raw_name
+
+    src = raw_asset or raw_name
+    if not src:
+        return ""
+    base = src.replace("\\", "/").rsplit("/", 1)[-1]
+    if "." in base:
+        base = base.split(".", 1)[0]
+    if base.lower().startswith("acc_"):
+        base = base[4:]
+    words = [w for w in base.replace("_", " ").split() if w]
+    return " ".join(w[0].upper() + w[1:] if len(w) > 1 else w.upper() for w in words)
+
+
+def filter_wardrobe_items(
+    items: list[dict[str, Any]],
+    query: str = "",
+    slot: str = "all",
+    offset: int = 0,
+    limit: int = 120,
+) -> dict[str, Any]:
+    if not isinstance(items, list):
+        items = []
+    q = str(query or "").strip().lower()
+    slot_str = str(slot or "all").strip().lower() or "all"
+    off = max(0, int(offset or 0))
+    lim = max(1, min(300, int(limit or 120)))
+
+    slot_counts: dict[str, int] = {"all": len(items), "shoes": 0}
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if it.get("shoe"):
+            slot_counts["shoes"] = slot_counts.get("shoes", 0) + 1
+        s_num = it.get("slot")
+        if s_num is not None:
+            k = str(int(s_num))
+            slot_counts[k] = slot_counts.get(k, 0) + 1
+
+    target_slot_num: int | None = None
+    want_shoes = False
+    if slot_str == "shoes":
+        want_shoes = True
+    elif slot_str != "all":
+        try:
+            target_slot_num = int(slot_str)
+        except ValueError:
+            target_slot_num = None
+
+    matched: list[dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if want_shoes and not it.get("shoe"):
+            continue
+        if target_slot_num is not None and int(it.get("slot", -1)) != target_slot_num:
+            continue
+        raw_name = str(it.get("name", ""))
+        raw_asset = str(it.get("asset", ""))
+        disp = humanize_wardrobe_name(raw_name, raw_asset)
+        if q:
+            hay = " ".join(
+                (
+                    disp,
+                    raw_name,
+                    raw_asset,
+                    str(it.get("cat", "")),
+                    str(it.get("crc", "")),
+                )
+            ).lower()
+            if not all(tok in hay for tok in q.split()):
+                continue
+        entry = dict(it)
+        if disp:
+            entry["display_name"] = disp
+            if _is_raw_iff_path(raw_name):
+                entry["name"] = disp
+        matched.append(entry)
+
+    return {
+        "total": len(items),
+        "filtered": len(matched),
+        "offset": off,
+        "limit": lim,
+        "items": matched[off : off + lim],
+        "slot_counts": slot_counts,
+    }

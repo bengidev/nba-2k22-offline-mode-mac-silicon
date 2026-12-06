@@ -9,6 +9,7 @@ This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack 
 5. **Offline VC Store & Cart Purchase Bypass** — Hooks `CartUpdateState` (`0x1413ecf40`), `ClearAllAnimOwned` (`0x141178330`), and `ResetUserInventoryVector` (`0x1405a0a90`) for offline VC Cart checkouts (Animations/Jump Shots/Post Fades, Boosts, Attributes, and Clothing/Shoes/Accessories/Tattoos) with local persistence in `NBA 2K22/nba2k22_bridge/offline_animations.txt` and `NBA 2K22/nba2k22_bridge/offline_inventory.txt` across menu resets and restarts.
 6. **Live 3D Tattoo Preset Pack & Studio** — Hooks `DefaultProvider` (`GetRT` / `GetNextTattoo`) and `Compositor_UseLiveSlots` (`0x140354560`) with native GPU render-target allocation (`CreateTattooRTs`) and `USERDATA_MYPLAYER` mirror persistence (`NBA 2K22/nba2k22_bridge/offline_tattoos.txt`) so full tattoo packs apply live in 3D via the Web Studio **Tattoo Studio** tab without online Tattoo Parlor servers.
 7. **Offline Practice 96% Stall Fix & `TK_WORLD` Diagnostics** — Hooks `GetArenaNetMode` (`0x14167af00`), `TkWorld_ActivateMenu` (`0x1417020f0`), `PreludeLanding_GoToPractice` (`0x1405c17c0`), and `Story_GoToPractice` (`0x140a4ac90` / vtable slot `0x142581cd8`) to force offline arena mode and lock `TEAM_PRACTICE_FACILITY` (`arena_id = 8`) routing on Practice transitions, plus `GetContentSeasonNumber` (`0x14041f620`) to clamp offline/post-live seasons (`> 7`) to Season `1` (preventing `ACTIVITY2_ARENA` / `WORLD_SESSION::IsLoadFinished` stalls on missing `_s08`–`_s10` level files) and `WS_IsLoadFinished` (`0x1416a17c0`) for live `m_state == 7` / `tkworld` gate telemetry written to `state.json` and `bridge.log`.
+8. **Offline Neighborhood Guard & Native MyPLAYER Wardrobe** — Blocks online-only Neighborhood routing (`arena_id = 1 / 17`, `story_event = 0x0f`) in `TkWorld_ActivateMenu`, heals `CAREERMODE_DATA.story_event` back to `0x1e` to prevent MyCAREER save lockouts while keeping Offline Team Practice working, flips wearable `ONLINE_STORE_ITEM` owned bits in-place, exports `wardrobe_catalog.json` on the worker thread, and equips/unequips directly into `USERDATA_MYPLAYER + 0x118` (`MYPLAYER_EQUIP_DATA`) synced with `CAREERMODE_DATA` alongside 79-field `PLAYERDATA` on-court accessory bitfields.
 
 ---
 
@@ -23,7 +24,7 @@ This setup integrates the **Option 2 ecosystem (Looyh Hook + Plugin Script Pack 
 ./scripts/launch_nba2k22.sh --backend d3dmetal
 ```
 
-Open **http://127.0.0.1:22022** in your macOS browser to manage SP, VC, Badge Points, the Cutscene Bridge, `IsPreludeOver`, the 3,707-Scene StoryScene Browser, the **Tattoo Studio** preset packs, `ValidateClothes`, and the Offline VC Store / Cart Purchase Bypass toggle in real time.
+Open **http://127.0.0.1:22022** in your macOS browser to manage SP, VC, Badge Points, the Cutscene Bridge, `IsPreludeOver`, the 3,707-Scene StoryScene Browser, the **Accessories & Gear** tab (Native Wardrobe + 79-field `PLAYERDATA` accessories), the **Tattoo Studio** preset packs, `ValidateClothes`, and the Offline VC Store / Cart Purchase Bypass toggle in real time.
 
 ---
 

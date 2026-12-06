@@ -96,6 +96,16 @@ class AccessoriesTests(unittest.TestCase):
         html = studio.HTML_PAGE
         for token in (
             "tabAccessories",
+            "wardrobeStatusBanner",
+            "wardrobeEquippedContainer",
+            "wardrobeCatalogList",
+            "wardrobeSearch",
+            "wardrobeSlotFilter",
+            "wardrobeTargetCloset",
+            "chkWardrobeAutoUnlock",
+            "chkNeighborhoodGuard",
+            "chkAutoUnlockWardrobe",
+            "nbhGuardStatus",
             "accStatusBanner",
             "accPresetsGrid",
             "accGroupsContainer",
@@ -107,6 +117,191 @@ class AccessoriesTests(unittest.TestCase):
             "clearAllAccessories",
         ):
             self.assertIn(token, html, f"Missing Studio UI token {token!r}")
+
+    def test_wardrobe_catalog_helpers_and_validation(self) -> None:
+        self.assertEqual(ac.parse_hex_u32("0x1234abcd"), 0x1234ABCD)
+        self.assertEqual(ac.parse_hex_u32(42), 42)
+        with self.assertRaises(ValueError):
+            ac.parse_hex_u32(0)
+        with self.assertRaises(ValueError):
+            ac.parse_hex_u32(True)
+        with self.assertRaises(ValueError):
+            ac.parse_hex_u32("not_hex")
+
+        self.assertEqual(ac.validate_closet_index(-1), -1)
+        self.assertEqual(ac.validate_closet_index("4"), 4)
+        with self.assertRaises(ValueError):
+            ac.validate_closet_index(8)
+
+        cmd_txt = ac.format_wardrobe_cmd_file(crc=0xAABBCCDD, closet=4)
+        self.assertEqual(cmd_txt, "closet=4\ncrc=0xAABBCCDD\n")
+        cmd_un = ac.format_wardrobe_cmd_file(slot_crc=0x887E5D40, closet=-1)
+        self.assertEqual(cmd_un, "closet=-1\nslot_crc=0x887E5D40\n")
+
+        items = [
+            {"crc": "0x00000001", "slot": 1, "shoe": False, "name": "Nike Headband", "asset": "acc_hb_nike", "cat": "S_ACC_HEADBANDS"},
+            {"crc": "0x00000002", "slot": 12, "shoe": False, "name": "Jordan Shooting Sleeve", "asset": "acc_larm_mj", "cat": "S_ACC_L_ARM_WEAR"},
+            {"crc": "0x00000003", "slot": 0, "shoe": True, "name": "Air Jordan 11 Bred", "asset": "shoe_aj11_bred", "cat": "SHOE_NBA_JORDAN"},
+            {"crc": "0x00000004", "slot": 1, "shoe": False, "name": "Tie Headband Black", "asset": "acc_hb_tie", "cat": "S_ACC_HEADBANDS"},
+        ]
+        res_all = ac.filter_wardrobe_items(items)
+        self.assertEqual(res_all["total"], 4)
+        self.assertEqual(res_all["filtered"], 4)
+        self.assertEqual(res_all["slot_counts"]["1"], 2)
+        self.assertEqual(res_all["slot_counts"]["shoes"], 1)
+
+        res_hb = ac.filter_wardrobe_items(items, query="headband black", slot="1")
+        self.assertEqual(res_hb["filtered"], 1)
+        self.assertEqual(res_hb["items"][0]["crc"], "0x00000004")
+
+        res_shoe = ac.filter_wardrobe_items(items, slot="shoes")
+        self.assertEqual(res_shoe["filtered"], 1)
+        self.assertEqual(res_shoe["items"][0]["crc"], "0x00000003")
+
+        res_page = ac.filter_wardrobe_items(items, offset=1, limit=2)
+        self.assertEqual(len(res_page["items"]), 2)
+        self.assertEqual([x["crc"] for x in res_page["items"]], ["0x00000002", "0x00000003"])
+
+    def test_humanize_wardrobe_name_and_raw_iff_filter(self) -> None:
+        self.assertEqual(
+            ac.humanize_wardrobe_name(
+                "store/thumbnails/ACC_ARMSLEEVE_FULL_CAMO_ABSTRACT_BLUPUR_LEFT.iff",
+                "acc_armsleeve_full_camo_abstract_blupur_left",
+            ),
+            "Armsleeve Full Camo Abstract Blupur Left",
+        )
+        self.assertEqual(
+            ac.humanize_wardrobe_name(
+                "shoes/win64/thumbnail/shoe_2029_led.0d797261-2808-84d3-87b5-9f9733cf55c8.iff",
+                "shoes/win64/data/shoe_2029_led.bd94f423-1d14-b582-dc84-00f426aa67b1.iff",
+            ),
+            "Shoe 2029 Led",
+        )
+        self.assertEqual(
+            ac.humanize_wardrobe_name("Kobe 6 Grinch", "shoe_kobe6_grinch"),
+            "Kobe 6 Grinch",
+        )
+
+        raw_items = [
+            {
+                "crc": "0x965A194F",
+                "slot": 6,
+                "shoe": False,
+                "name": "store/thumbnails/ACC_ARMSLEEVE_FULL_CAMO_ABSTRACT_BLUPUR_LEFT.iff",
+                "asset": "acc_armsleeve_full_camo_abstract_blupur_left",
+                "cat": "White",
+            },
+            {
+                "crc": "0x81CAABC3",
+                "slot": 23,
+                "shoe": True,
+                "name": "shoes/win64/data/shoe_2029_led.bd94f423-1d14-b582-dc84-00f426aa67b1.iff",
+                "asset": "shoes/win64/data/shoe_2029_led.bd94f423-1d14-b582-dc84-00f426aa67b1.iff",
+                "cat": "zos9",
+            },
+        ]
+        res = ac.filter_wardrobe_items(raw_items, query="armsleeve blupur")
+        self.assertEqual(res["filtered"], 1)
+        self.assertEqual(res["items"][0]["display_name"], "Armsleeve Full Camo Abstract Blupur Left")
+        self.assertEqual(res["items"][0]["name"], "Armsleeve Full Camo Abstract Blupur Left")
+        res_shoe = ac.filter_wardrobe_items(raw_items, query="shoe 2029 led", slot="shoes")
+        self.assertEqual(res_shoe["filtered"], 1)
+        self.assertEqual(res_shoe["items"][0]["display_name"], "Shoe 2029 Led")
+        self.assertEqual(res_shoe["items"][0]["name"], "Shoe 2029 Led")
+
+    def test_studio_wardrobe_http_endpoints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = Path(tmp)
+            cfg_path = bdir / "bridge_config.json"
+            cmd_path = bdir / "cmd.json"
+            state_path = bdir / "state.json"
+
+            studio.write_json_atomic(
+                bdir / "wardrobe_catalog.json",
+                {
+                    "ok": True,
+                    "items": [
+                        {"crc": "0xAABBCC01", "slot": 1, "shoe": False, "name": "Classic Headband", "asset": "hb_classic", "cat": "S_ACC_HEADBANDS"},
+                        {"crc": "0xAABBCC02", "slot": 0, "shoe": True, "name": "Kobe 6 Grinch", "asset": "shoe_kobe6", "cat": "SHOE_NBA_NIKE"},
+                    ],
+                    "total": 2,
+                },
+            )
+            studio.write_json_atomic(
+                bdir / "wardrobe_state.json",
+                {
+                    "ok": True,
+                    "shoes": {"home": "shoe_kobe6", "away": "shoe_kobe6", "street": ""},
+                    "closets": {"0": [{"slot_idx": 0, "slot_crc": "0x887E5D40", "item_crc": "0xAABBCC01", "flags": "0x80000000", "asset": "hb_classic"}], "1": [], "2": [], "3": [], "4": []},
+                },
+            )
+            studio.write_json_atomic(
+                state_path,
+                {"wardrobe": {"sigs_ok": True, "unlocked": True, "wearable_total": 2}},
+            )
+
+            with (
+                mock.patch.object(studio, "BRIDGE_DIR", REPO_ROOT / "NBA 2K22" / "nba2k22_bridge"),
+                mock.patch.object(studio, "CFG_PATH", cfg_path),
+                mock.patch.object(studio, "CMD_PATH", cmd_path),
+                mock.patch.object(studio, "STATE_PATH", state_path),
+                mock.patch.object(studio, "_LAST_SEQ", 0),
+            ):
+                server = ThreadingHTTPServer(("127.0.0.1", 0), studio.StudioHandler)
+                server.bridge_dir = bdir  # type: ignore[attr-defined]
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    base = f"http://127.0.0.1:{server.server_address[1]}"
+
+                    with urlopen(f"{base}/api/wardrobe/state", timeout=5) as resp:
+                        wst = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(wst["ok"])
+                    self.assertEqual(wst["shoes"]["home"], "shoe_kobe6")
+                    self.assertEqual(len(wst["closets"]["0"]), 1)
+
+                    with urlopen(f"{base}/api/wardrobe/catalog?q=kobe&slot=shoes", timeout=5) as resp:
+                        wcat = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(wcat["ok"])
+                    self.assertEqual(wcat["total"], 2)
+                    self.assertEqual(wcat["filtered"], 1)
+                    self.assertEqual(wcat["items"][0]["crc"], "0xAABBCC02")
+
+                    for endpoint, body, exp_action in (
+                        ("/api/wardrobe/unlock", {}, "wardrobe_unlock"),
+                        ("/api/wardrobe/refresh", {}, "wardrobe_refresh"),
+                        ("/api/wardrobe/equip", {"crc": "0xAABBCC01", "closet": -1}, "wardrobe_equip"),
+                        ("/api/wardrobe/unequip", {"slot_crc": "0x887E5D40", "closet": 0}, "wardrobe_unequip"),
+                    ):
+                        req = Request(
+                            f"{base}{endpoint}",
+                            data=json.dumps(body).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with urlopen(req, timeout=5) as resp:
+                            res = json.loads(resp.read().decode("utf-8"))
+                        self.assertTrue(res["ok"])
+                        queued = json.loads(cmd_path.read_text(encoding="utf-8"))
+                        self.assertEqual(queued["action"], exp_action)
+
+                    wcmd_txt = (bdir / "wardrobe_cmd.txt").read_text(encoding="utf-8")
+                    self.assertIn("closet=0", wcmd_txt)
+                    self.assertIn("slot_crc=0x887E5D40", wcmd_txt)
+
+                    req_bad = Request(
+                        f"{base}/api/wardrobe/equip",
+                        data=json.dumps({"crc": "0x1234", "closet": 99}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(req_bad, timeout=5)
+                    self.assertEqual(ctx.exception.code, 400)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
 
     def test_studio_accessories_http_endpoints_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -143,6 +143,8 @@ static const uint8_t SIG_RESET_USER_INVENTORY[SIG_RESET_USER_INVENTORY_LEN] = {
 #define STORY_SCENE_MAX_ID      0xe7b    /* 3707 */
 
 #define ADDR_USERDATA_MYPLAYER  0x145510d60ULL
+#define OFF_UD_MYPLAYER_BODY    0x118U          /* Embedded PLAYERDATA + MYPLAYER_EQUIP_DATA base */
+#define ADDR_USERDATA_MYPLAYER_BODY (ADDR_USERDATA_MYPLAYER + OFF_UD_MYPLAYER_BODY) /* 0x145510e78 */
 #define OFF_UD_EXTRA_BADGE_POOL 0x2822c  /* uint32_t bitfield bits 1..8 = pool */
 
 #define ADDR_TATTOO_BUFFER      0x143767b00ULL
@@ -357,7 +359,73 @@ static const uint8_t SIG_STORY_GOTO_PRACTICE[SIG_STORY_GOTO_PRACTICE_LEN] = {
 #define ADDR_TKWORLD_GATE4_VAL          0x143f592a0ULL  /* int32_t */
 
 #define ARENA_ID_TEAM_PRACTICE          8
+#define ARENA_ID_NEIGHBORHOOD           1
+#define ARENA_ID_NEIGHBORHOOD_INTRO     17
+#define STORY_EVENT_NEIGHBORHOOD        0x0fU
+#define STORY_EVENT_OFFLINE_HUB         0x1eU
+#define MENU_HASH_MYCAREER_HUB          0x354c1bb2U
 #define CRC_TEAM_PRACTICE_FACILITY      0x34e39459U
+
+#define ADDR_TKWORLD_DEACTIVATE             0x141703b30ULL
+#define SIG_TKWORLD_DEACTIVATE_LEN          16
+static const uint8_t SIG_TKWORLD_DEACTIVATE[SIG_TKWORLD_DEACTIVATE_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+    0x24, 0x18, 0x48, 0x89, 0x7C, 0x24, 0x20, 0x55
+};
+
+#define ADDR_DEFERRED_CLEAR_STACK_SWITCH    0x140ec49c0ULL
+#define SIG_DEFERRED_CLEAR_STACK_SWITCH_LEN 16
+static const uint8_t SIG_DEFERRED_CLEAR_STACK_SWITCH[SIG_DEFERRED_CLEAR_STACK_SWITCH_LEN] = {
+    0x89, 0x54, 0x24, 0x10, 0x89, 0x4C, 0x24, 0x08,
+    0x4C, 0x8B, 0xDC, 0x53, 0x48, 0x83, 0xEC, 0x70
+};
+
+/* ONLINE_STORE_ITEM extended layout (stride 0x1a0) */
+#define OFF_STORE_ITEM_ASSET_PTR            0x10U   /* const char* */
+#define OFF_STORE_ITEM_SHOE_CRC             0x58U   /* uint32_t */
+#define OFF_STORE_ITEM_BODY_SLOT            0x100U  /* uint8_t (1..35) */
+#define OFF_STORE_ITEM_CAT_STR              0x108U  /* char[0x40] */
+#define OFF_STORE_ITEM_THUMB_PATH           0x148U  /* const char* ("store/thumbnails/...iff") */
+#define OFF_STORE_ITEM_TYPE_FLAGS           0x198U  /* bits 5..10 = item_type (5=shoes -> &0x7e0==0xa0); bits 11..15 = grooming */
+#define STORE_ITEM_TYPE_MASK                0x7e0U
+#define STORE_ITEM_TYPE_SHOES               0xa0U
+
+/* Embedded USERDATA_MYPLAYER body (ADDR_USERDATA_MYPLAYER_BODY = 0x145510e78, i.e., +0x118) EquipData & closets */
+#define OFF_UD_EQUIP_DATA                   0x15f8U
+#define OFF_UD_SHOE_HOME                    0x1748U /* char[0x100] */
+#define OFF_UD_SHOE_AWAY                    0x1948U /* char[0x100] */
+#define OFF_UD_SHOE_STREET                  0x1b48U /* char[0x100] */
+#define OFF_UD_CLOSET_BASE                  0x1d48U /* 8 closets, stride 0x21e8 */
+#define UD_CLOSET_COUNT                     8
+#define UD_CLOSET_STRIDE                    0x21e8U
+#define UD_CLOSET_MAX_SLOTS                 31
+#define UD_ACC_ITEM_STRIDE                  0x118U
+#define OFF_ACC_ITEM_ASSET                  0x008U  /* char[0x100] */
+#define OFF_ACC_ITEM_CRC                    0x108U  /* uint32_t (ONLINE_STORE_ITEM+0x54) */
+#define OFF_ACC_ITEM_SLOT_CRC               0x10cU  /* uint32_t (slot CRC from 0x142bf6250) */
+#define OFF_ACC_ITEM_FLAGS                  0x110U  /* bit 31 (0x80000000) = active */
+
+/* Native MyPLAYER Appearance wardrobe helpers */
+#define ADDR_EQUIP_STORE_ITEM               0x1413c8310ULL
+#define SIG_EQUIP_STORE_ITEM_LEN            16
+static const uint8_t SIG_EQUIP_STORE_ITEM[SIG_EQUIP_STORE_ITEM_LEN] = {
+    0x40, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56,
+    0x41, 0x57, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x8D
+};
+
+#define ADDR_UNEQUIP_ACCESSORY              0x140bb6cd0ULL
+#define SIG_UNEQUIP_ACCESSORY_LEN           16
+static const uint8_t SIG_UNEQUIP_ACCESSORY[SIG_UNEQUIP_ACCESSORY_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57
+};
+
+#define ADDR_SYNC_EQUIP_DATA                0x140b5d460ULL
+#define SIG_SYNC_EQUIP_DATA_LEN             16
+static const uint8_t SIG_SYNC_EQUIP_DATA[SIG_SYNC_EQUIP_DATA_LEN] = {
+    0x48, 0x8D, 0x91, 0xF8, 0x15, 0x00, 0x00, 0x48,
+    0x8B, 0x0D, 0x3A, 0xE0, 0x7C, 0x05, 0x48, 0x81
+};
 
 #define OFF_WS_ARENA_ID                 0x8U
 #define OFF_WS_SUB38                    0x38U

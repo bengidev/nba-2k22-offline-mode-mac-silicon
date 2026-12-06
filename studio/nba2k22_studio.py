@@ -66,6 +66,8 @@ DEFAULT_CFG: dict[str, Any] = {
     "offline_store_purchase": 1,
     "offline_practice_fix": 1,
     "max_all_include_ovr": 1,
+    "offline_neighborhood_guard": 1,
+    "auto_unlock_wardrobe": 1,
 }
 
 
@@ -626,7 +628,8 @@ HTML_PAGE = r"""<!doctype html>
           <div class="stat-box"><div class="stat-label">Cutscene Hits</div><div id="statHits" class="stat-val">-</div></div>
           <div class="stat-box" style="grid-column: 1 / -1;"><div class="stat-label">MyPLAYER OVR &amp; Upgrades</div><div id="statOVR" class="stat-val" style="font-size:17px;">-</div></div>
         </div>
-        <p id="lastStatusText" class="hint" style="margin-top:10px;">Last status: -</p>
+        <p id="nbhGuardDashStatus" class="hint" style="margin-top:8px;">Neighborhood Guard: -</p>
+        <p id="lastStatusText" class="hint" style="margin-top:6px;">Last status: -</p>
       </div>
 
       <div class="card">
@@ -786,36 +789,105 @@ HTML_PAGE = r"""<!doctype html>
     <div class="card">
       <div class="row" style="justify-content:space-between; align-items:flex-start;">
         <div>
-          <h2 style="margin-bottom:4px;">On-Court Accessories, Socks &amp; Shoes Editor (Live <code>PLAYERDATA</code>)</h2>
-          <p class="hint" style="margin-bottom:0;">Reads &amp; writes all 79 accessory, frequency, Home/Away color, sock, and shoe bitfields directly in your active MyPLAYER <code>PLAYERDATA</code> &amp; persists to <code>offline_accessories.txt</code>. Backed by <strong>ValidateClothes Bypass</strong> so 2K servers will never reset them.</p>
+          <h2 style="margin-bottom:4px;">Native MyPLAYER Appearance Wardrobe (Live in Appearance &amp; In-Game)</h2>
+          <p class="hint" style="margin-bottom:0;">Unlocks wearable <code>ONLINE_STORE_ITEM</code> ownership flags safely in-place (zero memory-pool bloat). Clicking <strong>Equip</strong> grants &amp; persists the item into <code>offline_inventory.txt</code>, equips directly into <code>USERDATA_MYPLAYER.EquipData</code> (<code>Home</code>, <code>Away</code>, <code>Pro-Am</code>, <code>Street</code>), and syncs with <code>CAREERMODE_DATA</code>.</p>
         </div>
         <label class="toggle" style="font-size:12px; color:var(--muted);">
-          <input id="chkAccAutoApply" type="checkbox" checked />
-          Auto-Reapply Saved Accessories on MyCAREER Load
+          <input id="chkWardrobeAutoUnlock" type="checkbox" checked onchange="syncAutoUnlockWardrobe(this.checked)" />
+          Auto-Unlock Wardrobe on Load
         </label>
       </div>
-      <div id="accStatusBanner" class="banner" style="margin-top:10px;">
-        Accessories status: waiting for game...
+      <div id="wardrobeStatusBanner" class="banner" style="margin-top:10px;">
+        Native Wardrobe status: waiting for game...
       </div>
       <div class="row">
-        <button class="btn primary" onclick="applyAccessories()">Apply Accessories to MyPLAYER</button>
-        <button class="btn secondary" onclick="refreshAccessoriesLive()">Reload Live from Game</button>
-        <button class="btn" onclick="mirrorLeftToRight()">Mirror Left &rarr; Right</button>
-        <button class="btn good" onclick="setEquippedAlways()">Set Equipped Freq = Always</button>
-        <button class="btn danger" onclick="clearAllAccessories()">Clear Body Accessories</button>
+        <button class="btn primary" title="Flips wearable store item ownership bits safely in-place (no memory-pool bloat) and exports the searchable catalog" onclick="unlockWardrobeNow()">Unlock All Accessories, Shoes &amp; Clothes Now</button>
+        <button class="btn secondary" title="Reads live equipped closets and shoes from USERDATA_MYPLAYER.EquipData" onclick="refreshWardrobeState(true)">Refresh Live Equipped</button>
+      </div>
+      <p class="hint" style="margin-bottom:0;">Equip directly below (persists in <code>offline_inventory.txt</code> and syncs to <code>CAREERMODE_DATA</code>), or browse owned items inside <strong>MyPLAYER Appearance</strong> in-game.</p>
+    </div>
+
+    <div class="card">
+      <h2>Currently Equipped Closets (<code>USERDATA_MYPLAYER.EquipData</code>)</h2>
+      <div id="wardrobeShoesRow" class="stat-box" style="margin-bottom:10px; font-size:12.5px;">
+        Shoes: Home=<code>-</code> | Away=<code>-</code> | Street=<code>-</code>
+      </div>
+      <div id="wardrobeEquippedContainer" class="preset-grid">
+        <div class="stat-box">Load a MyCAREER save to view or edit equipped closets.</div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Quick Pro Look Presets (1-Click Apply)</h2>
-      <div id="accPresetsGrid" class="preset-grid">
-        <div class="stat-box">Loading accessory presets...</div>
+      <h2>Searchable Native Wardrobe Catalog</h2>
+      <div class="row">
+        <label class="field">Search Catalog
+          <input id="wardrobeSearch" type="text" placeholder="headband, sleeve, wrist, sock, nike, jordan, hoodie..." oninput="onWardrobeFilterChange()" />
+        </label>
+        <label class="field" style="max-width:220px;">Category / Slot
+          <select id="wardrobeSlotFilter" onchange="onWardrobeFilterChange()">
+            <option value="all">All Wearable Items</option>
+            <option value="shoes">Shoes (NBA / Street)</option>
+          </select>
+        </label>
+        <label class="field" style="max-width:220px;">Target Closet
+          <select id="wardrobeTargetCloset">
+            <option value="-1" selected>NBA Home + Away (0 &amp; 1)</option>
+            <option value="0">NBA Home (0)</option>
+            <option value="1">NBA Away (1)</option>
+            <option value="4">Neighborhood / Street (4)</option>
+            <option value="2">Pro-Am Home (2)</option>
+            <option value="3">Pro-Am Away (3)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row" style="justify-content:space-between;">
+        <span id="wardrobeCatalogMeta" class="hint" style="margin:0;">Catalog not exported yet (launch game &amp; load MyCAREER, or click Unlock above).</span>
+        <div class="row" style="margin:0;">
+          <button class="btn sm" onclick="wardrobePrevPage()">Prev</button>
+          <button class="btn sm" onclick="wardrobeNextPage()">Next</button>
+        </div>
+      </div>
+      <div id="wardrobeCatalogList" class="scene-list" style="margin-top:8px;">
+        <div class="scene-item"><span>Waiting for <code>wardrobe_catalog.json</code>...</span></div>
       </div>
     </div>
 
-    <div id="accGroupsContainer">
-      <div class="card"><p class="hint">Loading 79 accessory fields...</p></div>
-    </div>
+    <details style="margin-top:12px;">
+      <summary style="cursor:pointer; font-weight:600; color:var(--muted); padding:10px 14px; background:var(--panel); border:1px solid var(--border); border-radius:10px;">Advanced Roster Bitfields (<code>PLAYERDATA</code>, 79 fields)</summary>
+      <div class="card" style="margin-top:10px;">
+        <div class="row" style="justify-content:space-between; align-items:flex-start;">
+          <div>
+            <h2 style="margin-bottom:4px;">On-Court Accessories, Socks &amp; Shoes Editor (Live <code>PLAYERDATA</code>)</h2>
+            <p class="hint" style="margin-bottom:0;">Reads &amp; writes all 79 accessory, frequency, Home/Away color, sock, and shoe bitfields directly in roster <code>PLAYERDATA</code> &amp; persists to <code>offline_accessories.txt</code>. Backed by <strong>ValidateClothes Bypass</strong>.</p>
+          </div>
+          <label class="toggle" style="font-size:12px; color:var(--muted);">
+            <input id="chkAccAutoApply" type="checkbox" checked />
+            Auto-Reapply Saved Accessories on MyCAREER Load
+          </label>
+        </div>
+        <div id="accStatusBanner" class="banner" style="margin-top:10px;">
+          Accessories status: waiting for game...
+        </div>
+        <div class="row">
+          <button class="btn primary" onclick="applyAccessories()">Apply Accessories to MyPLAYER</button>
+          <button class="btn secondary" onclick="refreshAccessoriesLive()">Reload Live from Game</button>
+          <button class="btn" onclick="mirrorLeftToRight()">Mirror Left &rarr; Right</button>
+          <button class="btn good" onclick="setEquippedAlways()">Set Equipped Freq = Always</button>
+          <button class="btn danger" onclick="clearAllAccessories()">Clear Body Accessories</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Quick Pro Look Presets (1-Click Apply)</h2>
+        <div id="accPresetsGrid" class="preset-grid">
+          <div class="stat-box">Loading accessory presets...</div>
+        </div>
+      </div>
+
+      <div id="accGroupsContainer">
+        <div class="card"><p class="hint">Loading 79 accessory fields...</p></div>
+      </div>
+    </details>
   </section>
 
   <!-- TAB 5 -->
@@ -932,13 +1004,22 @@ HTML_PAGE = r"""<!doctype html>
 
     <div class="grid">
       <div class="card">
-        <h2>Offline Clothing &amp; Shoe Validation Bypass</h2>
-        <p class="hint">Disables <code>USERDATA_MYPLAYER::ValidateClothes</code> (<code>0x140be4750</code>) so the game does not reset unpurchased or modded shoes, accessories, jerseys, or tattoos lacking an online 2K inventory record.</p>
+        <h2>Offline Protection, Wardrobe Unlock &amp; Validation Bypass</h2>
+        <p class="hint">Controls runtime offline safeguards: <strong>ValidateClothes Bypass</strong> (<code>0x140be4750</code>), <strong>Offline Neighborhood Guard</strong> (prevents Cancha Del Mar online-only bounce &amp; save lockout while keeping Practice Facility active), and <strong>Auto-Unlock Native Wardrobe</strong>.</p>
         <label class="toggle">
           <input id="chkBypassClothes" type="checkbox" onchange="saveConfig()" />
           <strong>Enable ValidateClothes Bypass</strong>
         </label>
+        <label class="toggle" style="margin-top:8px;">
+          <input id="chkNeighborhoodGuard" type="checkbox" checked onchange="saveConfig()" />
+          <strong>Offline Neighborhood Guard (Prevent Save Lockout)</strong>
+        </label>
+        <label class="toggle" style="margin-top:8px;">
+          <input id="chkAutoUnlockWardrobe" type="checkbox" checked onchange="syncAutoUnlockWardrobe(this.checked)" />
+          <strong>Auto-Unlock All Native Wardrobe &amp; Accessories</strong>
+        </label>
         <p id="clothesStatus" class="hint" style="margin-top:8px;">Runtime patch status: -</p>
+        <p id="nbhGuardStatus" class="hint" style="margin-top:4px;">Neighborhood Guard: -</p>
       </div>
 
       <div class="card">
@@ -999,7 +1080,28 @@ let tattooStyleFilter = "";
 let accSchema = null;
 let accDirty = false;
 let accLoadedLiveOnce = false;
+let wardrobeCatalogLoaded = false;
+let wardrobeStateLoadedOnce = false;
+let wardrobePageOffset = 0;
+let wardrobeLastTotalFiltered = 0;
+const WARDROBE_PAGE_SIZE = 120;
 let editingInputs = new Set();
+
+function escapeHtml(s) {
+  return String(s === undefined || s === null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function syncAutoUnlockWardrobe(checked) {
+  const c1 = document.getElementById("chkWardrobeAutoUnlock");
+  const c2 = document.getElementById("chkAutoUnlockWardrobe");
+  if (c1) c1.checked = !!checked;
+  if (c2) c2.checked = !!checked;
+  saveConfig();
+}
 
 function val(id) { return document.getElementById(id).value; }
 function setVal(id, v) { document.getElementById(id).value = v; }
@@ -1051,6 +1153,8 @@ function runMaxAll() {
 }
 
 function saveConfig() {
+  const cWardrobe = document.getElementById("chkAutoUnlockWardrobe") || document.getElementById("chkWardrobeAutoUnlock");
+  const cGuard = document.getElementById("chkNeighborhoodGuard");
   sendCmd({
     action: "set_config",
     cutscene_bridge: document.getElementById("chkCutsceneBridge").checked ? 1 : 0,
@@ -1061,7 +1165,9 @@ function saveConfig() {
     freeze_vc_val: +val("inVC") || 9999999,
     auto_max_badges: document.getElementById("chkAutoBadges").checked ? 1 : 0,
     offline_store_purchase: document.getElementById("chkOfflineStore").checked ? 1 : 0,
-    max_all_include_ovr: document.getElementById("chkMaxAllOvr").checked ? 1 : 0
+    max_all_include_ovr: document.getElementById("chkMaxAllOvr").checked ? 1 : 0,
+    offline_neighborhood_guard: cGuard ? (cGuard.checked ? 1 : 0) : 1,
+    auto_unlock_wardrobe: cWardrobe ? (cWardrobe.checked ? 1 : 0) : 1
   });
 }
 
@@ -1161,6 +1267,46 @@ async function pollState() {
     document.getElementById("chkAutoBadges").checked = !!cfg.auto_max_badges;
     document.getElementById("chkOfflineStore").checked = (cfg.offline_store_purchase === undefined) ? true : !!cfg.offline_store_purchase;
     document.getElementById("chkMaxAllOvr").checked = (cfg.max_all_include_ovr === undefined) ? true : !!cfg.max_all_include_ovr;
+    const guardOn = (cfg.offline_neighborhood_guard === undefined) ? true : !!cfg.offline_neighborhood_guard;
+    const autoWOn = (cfg.auto_unlock_wardrobe === undefined) ? true : !!cfg.auto_unlock_wardrobe;
+    const elGuardChk = document.getElementById("chkNeighborhoodGuard");
+    if (elGuardChk) elGuardChk.checked = guardOn;
+    const elW1 = document.getElementById("chkWardrobeAutoUnlock");
+    if (elW1) elW1.checked = autoWOn;
+    const elW2 = document.getElementById("chkAutoUnlockWardrobe");
+    if (elW2) elW2.checked = autoWOn;
+
+    const tk = st.tkworld || {};
+    const guardBlocks = tk.neighborhood_blocks || 0;
+    const guardHeals = tk.story_event_heals || 0;
+    const guardText = `Neighborhood Guard: ${guardOn ? "Active" : "Off"} • Lockouts blocked: ${guardBlocks} | STORY_EVENT heals: ${guardHeals}`;
+    const elGuardDash = document.getElementById("nbhGuardDashStatus");
+    if (elGuardDash) elGuardDash.textContent = guardText;
+    const elGuardTab5 = document.getElementById("nbhGuardStatus");
+    if (elGuardTab5) elGuardTab5.textContent = guardText;
+
+    const wd = st.wardrobe || {};
+    const wdBanner = document.getElementById("wardrobeStatusBanner");
+    if (wdBanner) {
+      if (alive && st.wardrobe === undefined) {
+        wdBanner.textContent = "Restart NBA 2K22 to activate the Native Wardrobe Unlock & Equip bridge in dinput8.dll.";
+      } else if (alive && wd.unlocked) {
+        wdBanner.textContent = `Native Wardrobe Ready \u2022 Unlocked ${wd.unlocked_count || 0}/${wd.wearable_total || 0} wearable items | UserInventory: ${wd.user_inv_count || 0} | ${wd.last_msg || ""}`;
+        if (!wardrobeStateLoadedOnce) {
+          wardrobeStateLoadedOnce = true;
+          loadWardrobeState(true);
+        }
+        if (wd.catalog_ready && !wardrobeCatalogLoaded) {
+          loadWardrobeCatalog(false);
+        }
+      } else if (alive) {
+        wdBanner.textContent = wd.sigs_ok
+          ? "Load a MyCAREER save to auto-unlock all wearable store items & export the wardrobe catalog."
+          : "Restart NBA 2K22 if wardrobe signatures did not verify on launch.";
+      } else {
+        wdBanner.textContent = "Launch NBA 2K22 & load MyCAREER to unlock all accessories, shoes, and clothes into UserInventory and edit EquipData closets.";
+      }
+    }
 
     const prog = st.progression || {};
     const elStatOvr = document.getElementById("statOVR");
@@ -1488,12 +1634,209 @@ async function loadTattooSlots() {
 
 loadScenes();
 loadAccessoriesSchema();
+loadWardrobeState(true);
+loadWardrobeCatalog(false);
 loadTattooPresets();
 loadTattooSlots();
 pollState();
 refreshLog();
 setInterval(pollState, 1200);
 setInterval(refreshLog, 3000);
+
+async function loadWardrobeState(silent = true) {
+  try {
+    const r = await fetch("/api/wardrobe/state");
+    const d = await r.json();
+    if (!d.ok) return;
+    const shoes = d.shoes || {};
+    const shoeRow = document.getElementById("wardrobeShoesRow");
+    if (shoeRow) {
+      shoeRow.innerHTML =
+        `Shoes: Home=<code>${escapeHtml(shoes.home || "-")}</code> | Away=<code>${escapeHtml(shoes.away || "-")}</code> | Street=<code>${escapeHtml(shoes.street || "-")}</code>`;
+    }
+    const closets = d.closets || {};
+    const names = {
+      "0": "NBA Home (Closet 0)",
+      "1": "NBA Away (Closet 1)",
+      "4": "Neighborhood / Street (Closet 4)",
+      "2": "Pro-Am Home (Closet 2)",
+      "3": "Pro-Am Away (Closet 3)"
+    };
+    const cont = document.getElementById("wardrobeEquippedContainer");
+    if (!cont) return;
+    const keys = ["0", "1", "4", "2", "3"];
+    cont.innerHTML = keys.map(cid => {
+      const rows = Array.isArray(closets[cid]) ? closets[cid] : [];
+      const body = rows.length
+        ? rows.map(item => `
+            <div class="scene-item" style="padding:6px 4px;">
+              <div>
+                <code>${escapeHtml(item.asset || "(no asset)")}</code>
+                <div class="scene-meta">Item ${escapeHtml(item.item_crc)} &bull; Slot ${escapeHtml(item.slot_crc)}</div>
+              </div>
+              <button class="btn danger sm" onclick="unequipWardrobeSlot(${cid}, '${escapeHtml(item.slot_crc)}')">Unequip</button>
+            </div>
+          `).join("")
+        : '<div class="scene-meta" style="padding:4px 0;">Empty closet (no active accessories)</div>';
+      return `
+        <div class="preset-card">
+          <div class="preset-title-row">
+            <h3>${names[cid] || ("Closet " + cid)}</h3>
+            <span class="preset-style-tag">${rows.length} item(s)</span>
+          </div>
+          ${body}
+        </div>
+      `;
+    }).join("");
+    if (!silent) showToast("Loaded equipped wardrobe closets");
+  } catch (e) {}
+}
+
+function onWardrobeFilterChange() {
+  wardrobePageOffset = 0;
+  loadWardrobeCatalog(false);
+}
+
+function wardrobePrevPage() {
+  if (wardrobePageOffset >= WARDROBE_PAGE_SIZE) {
+    wardrobePageOffset -= WARDROBE_PAGE_SIZE;
+    loadWardrobeCatalog(false);
+  }
+}
+
+function wardrobeNextPage() {
+  if (wardrobePageOffset + WARDROBE_PAGE_SIZE < wardrobeLastTotalFiltered) {
+    wardrobePageOffset += WARDROBE_PAGE_SIZE;
+    loadWardrobeCatalog(false);
+  }
+}
+
+async function loadWardrobeCatalog(populateSlotsIfNeeded = false) {
+  const qEl = document.getElementById("wardrobeSearch");
+  const slotEl = document.getElementById("wardrobeSlotFilter");
+  const q = qEl ? qEl.value.trim() : "";
+  const slot = slotEl ? slotEl.value : "all";
+  try {
+    const params = new URLSearchParams({
+      q: q,
+      slot: slot,
+      offset: String(wardrobePageOffset),
+      limit: String(WARDROBE_PAGE_SIZE)
+    });
+    const r = await fetch("/api/wardrobe/catalog?" + params.toString());
+    const d = await r.json();
+    const metaEl = document.getElementById("wardrobeCatalogMeta");
+    const listEl = document.getElementById("wardrobeCatalogList");
+    if (!d.ok || !d.total) {
+      if (metaEl) metaEl.textContent = "Catalog not exported yet (launch game & load MyCAREER, or click Unlock above).";
+      if (listEl) listEl.innerHTML = '<div class="scene-item"><span>No catalog exported yet.</span></div>';
+      return;
+    }
+    wardrobeCatalogLoaded = true;
+    wardrobeLastTotalFiltered = d.filtered || 0;
+    if (slotEl && slotEl.options.length <= 2 && d.slot_counts) {
+      const slotKeys = Object.keys(d.slot_counts)
+        .filter(k => k !== "all" && k !== "shoes")
+        .sort((a, b) => Number(a) - Number(b));
+      slotKeys.forEach(k => {
+        const opt = document.createElement("option");
+        opt.value = k;
+        opt.textContent = `Body Slot ${k} (${d.slot_counts[k]})`;
+        slotEl.appendChild(opt);
+      });
+    }
+    const items = d.items || [];
+    const endIdx = wardrobePageOffset + items.length;
+    if (metaEl) {
+      metaEl.textContent = d.filtered
+        ? `Showing ${wardrobePageOffset + 1}-${endIdx} of ${d.filtered} matched (${d.total} total wearable)`
+        : `0 matches (${d.total} total wearable)`;
+    }
+    if (!listEl) return;
+    if (!items.length) {
+      listEl.innerHTML = '<div class="scene-item"><span>No matching wearable items found.</span></div>';
+      return;
+    }
+    listEl.innerHTML = items.map(it => {
+      const badge = it.shoe ? "Shoes" : ("Slot " + (it.slot || 0));
+      return `
+        <div class="scene-item">
+          <div>
+            <strong>${escapeHtml(it.display_name || it.name || it.asset || it.crc)}</strong>
+            <code>${escapeHtml(it.crc)}</code>
+            <div class="scene-meta">${escapeHtml(badge)} &bull; ${escapeHtml(it.cat || "-")} &bull; asset: ${escapeHtml(it.asset || "-")}</div>
+          </div>
+          <button class="btn primary sm" title="Grant item to offline_inventory.txt, equip in MYPLAYER_EQUIP_DATA, and sync CAREERMODE_DATA" onclick="equipWardrobeItem('${escapeHtml(it.crc)}')">Equip</button>
+        </div>
+      `;
+    }).join("");
+  } catch (e) {}
+}
+
+async function unlockWardrobeNow() {
+  showToast("Unlocking native MyPLAYER wardrobe...");
+  try {
+    const r = await fetch("/api/wardrobe/unlock", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: "{}"
+    });
+    const d = await r.json();
+    showToast(d.ok ? (d.message || "Wardrobe unlock queued") : ("Error: " + (d.error || "failed")));
+    setTimeout(() => { pollState(); loadWardrobeState(true); loadWardrobeCatalog(true); }, 600);
+  } catch (e) {
+    showToast("Unlock failed: " + e);
+  }
+}
+
+async function refreshWardrobeState(silent = false) {
+  try {
+    const r = await fetch("/api/wardrobe/refresh", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: "{}"
+    });
+    const d = await r.json();
+    if (!silent) showToast(d.message || "Refreshing wardrobe closets...");
+    setTimeout(() => { pollState(); loadWardrobeState(false); loadWardrobeCatalog(false); }, 500);
+  } catch (e) {
+    showToast("Refresh failed: " + e);
+  }
+}
+
+async function equipWardrobeItem(crc) {
+  const closetSel = document.getElementById("wardrobeTargetCloset");
+  const closet = closetSel ? parseInt(closetSel.value, 10) : -1;
+  showToast(`Equipping ${crc}...`);
+  try {
+    const r = await fetch("/api/wardrobe/equip", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ crc: crc, closet: closet })
+    });
+    const d = await r.json();
+    showToast(d.ok ? (d.message || "Equipped") : ("Error: " + (d.error || "equip failed")));
+    setTimeout(() => { pollState(); loadWardrobeState(true); }, 500);
+  } catch (e) {
+    showToast("Equip failed: " + e);
+  }
+}
+
+async function unequipWardrobeSlot(closet, slotCrc) {
+  showToast(`Unequipping ${slotCrc}...`);
+  try {
+    const r = await fetch("/api/wardrobe/unequip", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({ closet: closet, slot_crc: slotCrc })
+    });
+    const d = await r.json();
+    showToast(d.ok ? (d.message || "Unequipped") : ("Error: " + (d.error || "unequip failed")));
+    setTimeout(() => { pollState(); loadWardrobeState(true); }, 500);
+  } catch (e) {
+    showToast("Unequip failed: " + e);
+  }
+}
 
 function getAccFieldMap() {
   const m = {};
@@ -1832,6 +2175,53 @@ class StudioHandler(BaseHTTPRequestHandler):
         if path == "/api/accessories/schema":
             self._send_json(HTTPStatus.OK, ac.get_schema_payload())
             return
+        if path == "/api/wardrobe/state":
+            wstate_path = bdir / "wardrobe_state.json"
+            state_data = read_json_safe(bdir / "state.json") or {}
+            wardrobe_meta = state_data.get("wardrobe", {}) if isinstance(state_data, dict) else {}
+            st = collect_state() if bdir == BRIDGE_DIR else {"bridge_alive": False}
+            bridge_alive = bool(st.get("bridge_alive")) if bdir == BRIDGE_DIR else bool(wardrobe_meta.get("sigs_ok"))
+            data = read_json_safe(wstate_path)
+            if isinstance(data, dict) and isinstance(data.get("closets"), dict):
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "bridge_alive": bridge_alive,
+                        "wardrobe": wardrobe_meta,
+                        "shoes": data.get("shoes", {}),
+                        "closets": data.get("closets", {}),
+                    },
+                )
+            else:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "bridge_alive": bridge_alive,
+                        "wardrobe": wardrobe_meta,
+                        "shoes": {},
+                        "closets": {},
+                    },
+                )
+            return
+        if path == "/api/wardrobe/catalog":
+            cat_path = bdir / "wardrobe_catalog.json"
+            data = read_json_safe(cat_path)
+            items = data.get("items", []) if isinstance(data, dict) and isinstance(data.get("items"), list) else []
+            q = (query.get("q", [""])[0] or "").strip()
+            slot = (query.get("slot", ["all"])[0] or "all").strip()
+            try:
+                limit = int((query.get("limit", ["120"])[0] or "120").strip())
+            except ValueError:
+                limit = 120
+            try:
+                offset = int((query.get("offset", ["0"])[0] or "0").strip())
+            except ValueError:
+                offset = 0
+            filtered = ac.filter_wardrobe_items(items, query=q, slot=slot, offset=offset, limit=limit)
+            self._send_json(HTTPStatus.OK, {"ok": True, **filtered})
+            return
         if path == "/api/accessories/state":
             acc_state_path = bdir / "accessories_state.json"
             acc_persist_path = bdir / "offline_accessories.txt"
@@ -2085,6 +2475,91 @@ class StudioHandler(BaseHTTPRequestHandler):
                 else:
                     msg = "Game is not running; displaying offline_accessories.txt"
                 self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/wardrobe/unlock":
+            try:
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive or bdir != BRIDGE_DIR:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "wardrobe_unlock"})
+                    msg = f"Queued native wardrobe unlock + catalog export (seq={seq})"
+                else:
+                    msg = "NBA 2K22 is not running — native wardrobe auto-unlocks once MyCAREER loads"
+                self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/wardrobe/refresh":
+            try:
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive or bdir != BRIDGE_DIR:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "wardrobe_refresh"})
+                    msg = f"Queued wardrobe state refresh (seq={seq})"
+                else:
+                    msg = "NBA 2K22 is not running; showing last saved wardrobe_state.json"
+                self._send_json(HTTPStatus.OK, {"ok": True, "bridge_alive": bridge_alive, "message": msg})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/wardrobe/equip":
+            try:
+                payload = self._read_json_body()
+                crc = ac.parse_hex_u32(payload.get("crc"), field_name="crc")
+                closet = ac.validate_closet_index(payload.get("closet", -1))
+                write_text_atomic(bdir / "wardrobe_cmd.txt", ac.format_wardrobe_cmd_file(crc=crc, closet=closet))
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive or bdir != BRIDGE_DIR:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "wardrobe_equip"})
+                    msg = f"Queued equip 0x{crc:08X} into {ac.CLOSET_LABELS.get(closet, closet)} (seq={seq})"
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "Launch NBA 2K22 and load a MyCAREER save to equip into live EquipData"},
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "crc": f"0x{crc:08X}", "closet": closet, "bridge_alive": bridge_alive, "message": msg},
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            except Exception as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/api/wardrobe/unequip":
+            try:
+                payload = self._read_json_body()
+                slot_crc = ac.parse_hex_u32(payload.get("slot_crc"), field_name="slot_crc")
+                closet = ac.validate_closet_index(payload.get("closet", -1))
+                write_text_atomic(
+                    bdir / "wardrobe_cmd.txt",
+                    ac.format_wardrobe_cmd_file(slot_crc=slot_crc, closet=closet),
+                )
+                st = collect_state()
+                bridge_alive = bool(st.get("bridge_alive")) and (bdir == BRIDGE_DIR)
+                if bridge_alive or bdir != BRIDGE_DIR:
+                    seq = self._queue_cmd_with_bdir(bdir, {"action": "wardrobe_unequip"})
+                    msg = f"Queued unequip slot 0x{slot_crc:08X} from {ac.CLOSET_LABELS.get(closet, closet)} (seq={seq})"
+                else:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": "Launch NBA 2K22 and load a MyCAREER save to unequip live slots"},
+                    )
+                    return
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "slot_crc": f"0x{slot_crc:08X}", "closet": closet, "bridge_alive": bridge_alive, "message": msg},
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             except Exception as exc:
                 self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
             return

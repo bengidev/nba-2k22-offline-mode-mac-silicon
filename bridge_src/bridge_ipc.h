@@ -15,6 +15,8 @@ typedef struct BridgeConfig {
     int offline_store_purchase;
     int offline_practice_fix;
     int max_all_include_ovr;
+    int offline_neighborhood_guard;
+    int auto_unlock_wardrobe;
 } BridgeConfig;
 
 void Bridge_Start(HMODULE hModule);
