@@ -115,9 +115,16 @@ static const uint8_t SIG_RESET_USER_INVENTORY[SIG_RESET_USER_INVENTORY_LEN] = {
 #define PURCHASED_MAX_CATS      32
 
 #define OFF_CD_PROG_BASE        0x17958
+#define OFF_CD_PROG_POS         0x17958U /* int32_t (0..4: PG..C) */
 #define OFF_CD_BADGE_EARNED     0x17a64  /* uint16_t[9] */
 #define OFF_CD_BADGE_PROGRESS   0x17a78  /* uint32_t[9] */
 #define OFF_CD_BADGE_EXTRA      0x17a9c  /* uint16_t[9] */
+#define BADGE_CAT_MIN           1
+#define BADGE_CAT_MAX           4
+#define BADGE_TOTAL_COUNT       99
+#define BADGE_POS_COUNT         5
+#define BADGE_ARCH_COUNT        18
+#define ADDR_BADGE_CAT_TABLE    0x142d3a790ULL /* const int32_t[99]: badge_id -> cat 0..4 */
 
 #define OFF_CD_STORY_DATA       0x2a930
 #define OFF_CD_PRACTICE_AVAIL   0x7ff8U  /* uint8_t */
@@ -530,6 +537,28 @@ static const uint8_t SIG_SYNC_PLAYERDATA_RATINGS[SIG_SYNC_PLAYERDATA_RATINGS_LEN
 static const uint8_t SIG_GET_MODE_MYPLAYER_PD[SIG_GET_MODE_MYPLAYER_PD_LEN] = {
     0x48, 0x8B, 0x0D, 0x51, 0x21, 0x15, 0x05, 0x48,
     0x8B, 0x01, 0x48, 0xFF, 0xA0, 0xA0, 0x02
+};
+
+/* Badge category potential, max badge tier, and upgrade cost helpers */
+#define ADDR_GET_MAX_BADGE_UPGRADE_PTS      0x1411cf9a0ULL
+#define SIG_GET_MAX_BADGE_UPGRADE_PTS_LEN   16
+static const uint8_t SIG_GET_MAX_BADGE_UPGRADE_PTS[SIG_GET_MAX_BADGE_UPGRADE_PTS_LEN] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x81,
+    0xEC, 0xA0, 0x00, 0x00, 0x00, 0x48, 0x63, 0xF9
+};
+
+#define ADDR_GET_MAX_BADGE_LEVEL            0x1419541c0ULL
+#define SIG_GET_MAX_BADGE_LEVEL_LEN         16
+static const uint8_t SIG_GET_MAX_BADGE_LEVEL[SIG_GET_MAX_BADGE_LEVEL_LEN] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x49, 0x63,
+    0xD8, 0x4C, 0x8D, 0x0D, 0x30, 0xBE, 0x6A, 0xFE
+};
+
+#define ADDR_GET_BADGE_LEVEL_COST           0x141952280ULL
+#define SIG_GET_BADGE_LEVEL_COST_LEN        16
+static const uint8_t SIG_GET_BADGE_LEVEL_COST[SIG_GET_BADGE_LEVEL_COST_LEN] = {
+    0x33, 0xC0, 0x44, 0x8D, 0x4A, 0x01, 0x41, 0x3A,
+    0xD0, 0x7F, 0x45, 0x45, 0x3A, 0xC8, 0x7F, 0x7F
 };
 
 /* Game modes */

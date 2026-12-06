@@ -44,12 +44,13 @@ static int g_hook_story_practice_ok = 0;
 static int g_hook_ws_load_ok = 0;
 static int g_hook_season_clamp_ok = 0;
 static int g_prog_sigs_ok = 0;
+static int g_badge_sigs_ok = 0;
 static int g_looyh_dinput8_chained = 0;
 static int g_looyh_d3d11_present = 0;
 static int g_nba2k_hook_loaded = 0;
 
 static int64_t g_last_cmd_seq = 0;
-static char g_last_status[512] = "Initializing bridge...";
+static char g_last_status[768] = "Initializing bridge...";
 
 static BridgeConfig g_cfg = {
     .cutscene_bridge = 1,
@@ -328,7 +329,8 @@ static int Hook_GameMode_GetMode(void) {
     uint64_t mgr = *(const volatile uint64_t*)ADDR_PTR_GAMEMODE_MGR;
     int mode = mgr ? *(const volatile int*)(uintptr_t)(mgr + OFF_GAMEMODE_CURRENT) : 0;
 
-    if (g_prog_sigs_ok && (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
+    if ((g_prog_sigs_ok || g_badge_sigs_ok) &&
+        (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
         ServiceMainThreadProgressionTasks(mode);
     }
 
@@ -2931,6 +2933,9 @@ typedef int   (*FnGetOverallDisplay)(const int *override_levels);
 typedef void  (*FnSyncProgAttrsToPD)(void *playerdata);
 typedef void  (*FnSyncPlayerDataRatings)(void *playerdata);
 typedef void* (*FnGetModeMyPlayerPD)(void);
+typedef int   (*FnGetMaxBadgeUpgradePts)(int cat, int exclude_extra);
+typedef int   (*FnGetMaxBadgeLevel)(int pos, int arch, int badge_id);
+typedef int   (*FnGetBadgeLevelCost)(int badge_id, int from_lvl, int to_lvl);
 
 static volatile LONG g_attr_max_req_mode = 0; /* 0=idle, 1=build_cap_99, 2=unlock_all_caps_99 */
 static volatile LONG g_attr_max_in_progress = 0;
@@ -2945,6 +2950,32 @@ static volatile LONG g_live_attrs_total = 0;
 static volatile LONG g_live_upgrades_left = 0;
 static volatile LONG g_live_endgame_x10 = 0;
 static volatile LONG64 g_live_ovr_last_tick = 0;
+
+static volatile LONG g_badge_auto_req_pending = 0;
+static volatile LONG g_badge_auto_done_seq = 0;
+static volatile LONG g_badge_auto_last_ok = 0;
+static char g_badge_auto_result_msg[192] = {0};
+
+static volatile LONG g_live_badge_meta_valid = 0;
+static volatile LONG g_live_badge_base[4] = {0, 0, 0, 0};
+static volatile LONG g_live_badge_pot[4] = {0, 0, 0, 0};
+static volatile LONG g_live_badge_max_spend[4] = {0, 0, 0, 0};
+
+static int VerifyBadgeSignatures(void) {
+    if (!VerifySignature("IsMainThread", ADDR_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD_LEN)) return 0;
+    if (!VerifySignature("GetMaxBadgeUpgradePts", ADDR_GET_MAX_BADGE_UPGRADE_PTS,
+                         SIG_GET_MAX_BADGE_UPGRADE_PTS, SIG_GET_MAX_BADGE_UPGRADE_PTS_LEN)) return 0;
+    if (!VerifySignature("GetMaxBadgeLevel", ADDR_GET_MAX_BADGE_LEVEL,
+                         SIG_GET_MAX_BADGE_LEVEL, SIG_GET_MAX_BADGE_LEVEL_LEN)) return 0;
+    if (!VerifySignature("GetBadgeLevelCost", ADDR_GET_BADGE_LEVEL_COST,
+                         SIG_GET_BADGE_LEVEL_COST, SIG_GET_BADGE_LEVEL_COST_LEN)) return 0;
+    if (!IsReadablePtr(ADDR_BADGE_CAT_TABLE, BADGE_TOTAL_COUNT * sizeof(int32_t))) {
+        BridgeLog("ERROR: BadgeCatTable (0x%llx) not readable", (unsigned long long)ADDR_BADGE_CAT_TABLE);
+        return 0;
+    }
+    BridgeLog("OK: Verified MyPLAYER badge calculation signatures");
+    return 1;
+}
 
 static int VerifyProgressionSignatures(void) {
     if (!VerifySignature("IsMainThread", ADDR_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD, SIG_IS_MAIN_THREAD_LEN)) return 0;
@@ -3007,6 +3038,180 @@ static void RefreshLiveOvrStatsMainThread(uintptr_t cd) {
     InterlockedExchange(&g_live_upgrades_left, (LONG)left);
     InterlockedExchange(&g_live_endgame_x10, (LONG)(eg * 10.0f + 0.5f));
     InterlockedExchange(&g_live_ovr_valid, 1);
+}
+
+static int ComputeBadgeCategoryMetaMainThread(uintptr_t cd, int out_base[4], int out_pot[4], int out_max_spend[4]) {
+    int32_t pos = -1, arch = -1;
+    if (!SafeReadI32(cd + OFF_CD_PROG_POS, &pos) || pos < 0 || pos >= BADGE_POS_COUNT) return 0;
+    if (!SafeReadI32(cd + OFF_CD_PROG_ARCHETYPE, &arch) || arch < 0 || arch >= BADGE_ARCH_COUNT) return 0;
+    if (!IsReadablePtr(ADDR_BADGE_CAT_TABLE, BADGE_TOTAL_COUNT * sizeof(int32_t))) return 0;
+
+    for (int i = 0; i < 4; i++) {
+        int cat = BADGE_CAT_MIN + i;
+        int b = ((FnGetMaxBadgeUpgradePts)ADDR_GET_MAX_BADGE_UPGRADE_PTS)(cat, 1);
+        int p = ((FnGetMaxBadgeUpgradePts)ADDR_GET_MAX_BADGE_UPGRADE_PTS)(cat, 0);
+        out_base[i] = (b > 0) ? b : 0;
+        out_pot[i] = (p > 0) ? p : 0;
+        out_max_spend[i] = 0;
+    }
+
+    const int32_t *cat_tbl = (const int32_t*)ADDR_BADGE_CAT_TABLE;
+    for (int b = 0; b < BADGE_TOTAL_COUNT; b++) {
+        int cat = cat_tbl[b];
+        if (cat < BADGE_CAT_MIN || cat > BADGE_CAT_MAX) continue;
+        int max_lvl = ((FnGetMaxBadgeLevel)ADDR_GET_MAX_BADGE_LEVEL)((int)pos, (int)arch, b);
+        if (max_lvl < 0) max_lvl = 0;
+        if (max_lvl > 4) max_lvl = 4;
+        if (max_lvl > 0) {
+            int cost = ((FnGetBadgeLevelCost)ADDR_GET_BADGE_LEVEL_COST)(b, 0, max_lvl);
+            if (cost > 0) {
+                out_max_spend[cat - BADGE_CAT_MIN] += cost;
+            }
+        }
+    }
+
+    for (int i = 0; i < 4; i++) {
+        if (out_max_spend[i] <= 0) return 0;
+    }
+    return 1;
+}
+
+static void RefreshLiveBadgeMetaMainThread(uintptr_t cd) {
+    if (!g_badge_sigs_ok) {
+        InterlockedExchange(&g_live_badge_meta_valid, 0);
+        return;
+    }
+    int base[4], pot[4], max_spend[4];
+    if (!ComputeBadgeCategoryMetaMainThread(cd, base, pot, max_spend)) {
+        InterlockedExchange(&g_live_badge_meta_valid, 0);
+        return;
+    }
+    for (int i = 0; i < 4; i++) {
+        InterlockedExchange(&g_live_badge_base[i], (LONG)base[i]);
+        InterlockedExchange(&g_live_badge_pot[i], (LONG)pot[i]);
+        InterlockedExchange(&g_live_badge_max_spend[i], (LONG)max_spend[i]);
+    }
+    InterlockedExchange(&g_live_badge_meta_valid, 1);
+}
+
+static void ApplyAutoMaxBadgesMainThread(int quiet_if_unchanged) {
+    uintptr_t cd = 0;
+    if (!IsProgressionDataReady(&cd) || !IsWritablePtr(cd + OFF_CD_BADGE_EARNED, 0x60)) {
+        if (!quiet_if_unchanged) {
+            snprintf(g_badge_auto_result_msg, sizeof(g_badge_auto_result_msg),
+                     "CAREERMODE_DATA badge arrays not ready yet");
+            InterlockedExchange(&g_badge_auto_last_ok, 0);
+        }
+        return;
+    }
+    uintptr_t pool_addr = ADDR_USERDATA_MYPLAYER + OFF_UD_EXTRA_BADGE_POOL;
+    uint32_t pool_raw = 0;
+    if (!SafeReadU32(pool_addr, &pool_raw) || !IsWritablePtr(pool_addr, sizeof(uint32_t))) {
+        if (!quiet_if_unchanged) {
+            snprintf(g_badge_auto_result_msg, sizeof(g_badge_auto_result_msg),
+                     "USERDATA_MYPLAYER extra badge pool not ready");
+            InterlockedExchange(&g_badge_auto_last_ok, 0);
+        }
+        return;
+    }
+
+    int base[4] = {0, 0, 0, 0};
+    int cur_pot[4] = {0, 0, 0, 0};
+    int max_spend[4] = {0, 0, 0, 0};
+    if (!ComputeBadgeCategoryMetaMainThread(cd, base, cur_pot, max_spend)) {
+        if (!quiet_if_unchanged) {
+            snprintf(g_badge_auto_result_msg, sizeof(g_badge_auto_result_msg),
+                     "Unable to compute build badge category caps");
+            InterlockedExchange(&g_badge_auto_last_ok, 0);
+        }
+        return;
+    }
+
+    int needed_extra[4] = {0, 0, 0, 0};
+    int sum_extra = 0;
+    for (int i = 0; i < 4; i++) {
+        int diff = max_spend[i] - base[i];
+        needed_extra[i] = (diff > 0) ? diff : 0;
+        sum_extra += needed_extra[i];
+    }
+    /* Keep sum(extra[1..4]) <= 255 to fit 8-bit USERDATA_MYPLAYER + 0x2822c pool */
+    while (sum_extra > 255) {
+        int best = -1;
+        for (int i = 0; i < 4; i++) {
+            if (needed_extra[i] > 0 && (best < 0 || needed_extra[i] > needed_extra[best])) {
+                best = i;
+            }
+        }
+        if (best < 0) break;
+        needed_extra[best]--;
+        sum_extra--;
+    }
+
+    int target_earned[4];
+    for (int i = 0; i < 4; i++) {
+        target_earned[i] = base[i] + needed_extra[i];
+    }
+
+    int changed = (((pool_raw & 0x1FEU) >> 1) != (uint32_t)sum_extra);
+    if (!changed) {
+        uint16_t cur_e = 0, cur_x = 0;
+        if ((SafeReadU16(cd + OFF_CD_BADGE_EARNED, &cur_e) && cur_e != 0U) ||
+            (SafeReadU16(cd + OFF_CD_BADGE_EXTRA, &cur_x) && cur_x != 0U)) {
+            changed = 1;
+        }
+        for (int cat = BADGE_CAT_MAX + 1; cat < 9 && !changed; cat++) {
+            if ((SafeReadU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, &cur_e) && cur_e != 0U) ||
+                (SafeReadU16(cd + OFF_CD_BADGE_EXTRA + (size_t)cat * 2U, &cur_x) && cur_x != 0U)) {
+                changed = 1;
+            }
+        }
+        for (int i = 0; i < 4 && !changed; i++) {
+            int cat = BADGE_CAT_MIN + i;
+            SafeReadU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, &cur_e);
+            SafeReadU16(cd + OFF_CD_BADGE_EXTRA + (size_t)cat * 2U, &cur_x);
+            if ((int)cur_e != target_earned[i] || (int)cur_x != needed_extra[i]) {
+                changed = 1;
+            }
+        }
+    }
+    if (quiet_if_unchanged && !changed) {
+        return;
+    }
+
+    /* Clear index 0 (NONE) and 5..8 so all extra pool points serve 1..4 */
+    SafeWriteU16(cd + OFF_CD_BADGE_EXTRA, 0U);
+    SafeWriteU16(cd + OFF_CD_BADGE_EARNED, 0U);
+    for (int cat = BADGE_CAT_MAX + 1; cat < 9; cat++) {
+        SafeWriteU16(cd + OFF_CD_BADGE_EXTRA + (size_t)cat * 2U, 0U);
+        SafeWriteU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, 0U);
+    }
+
+    uint32_t new_pool_raw = (pool_raw & ~0x1FEU) | (((uint32_t)sum_extra & 0xFFU) << 1);
+    SafeWriteU32(pool_addr, new_pool_raw);
+
+    for (int i = 0; i < 4; i++) {
+        int cat = BADGE_CAT_MIN + i;
+        SafeWriteU16(cd + OFF_CD_BADGE_EXTRA + (size_t)cat * 2U, (uint16_t)needed_extra[i]);
+        SafeWriteU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, (uint16_t)target_earned[i]);
+    }
+
+    RefreshLiveBadgeMetaMainThread(cd);
+    int pot_now[4];
+    for (int i = 0; i < 4; i++) {
+        pot_now[i] = (int)InterlockedCompareExchange(&g_live_badge_pot[i], 0, 0);
+        if (pot_now[i] <= 0) pot_now[i] = target_earned[i];
+    }
+
+    snprintf(g_badge_auto_result_msg, sizeof(g_badge_auto_result_msg),
+             "Auto-Max Badges [%d/%d, %d/%d, %d/%d, %d/%d] (extra=[%d,%d,%d,%d], pool=%d)",
+             target_earned[0], pot_now[0],
+             target_earned[1], pot_now[1],
+             target_earned[2], pot_now[2],
+             target_earned[3], pot_now[3],
+             needed_extra[0], needed_extra[1], needed_extra[2], needed_extra[3],
+             sum_extra);
+    InterlockedExchange(&g_badge_auto_last_ok, 1);
+    BridgeLog("OK: %s", g_badge_auto_result_msg);
 }
 
 static void ApplyMaxAttributes99MainThread(int req_mode) {
@@ -3107,6 +3312,7 @@ static void ApplyMaxAttributes99MainThread(int req_mode) {
     }
 
     RefreshLiveOvrStatsMainThread(cd);
+    RefreshLiveBadgeMetaMainThread(cd);
     int new_ovr = (int)InterlockedCompareExchange(&g_live_ovr, 0, 0);
     snprintf(g_attr_max_result_msg, sizeof(g_attr_max_result_msg),
              "99 OVR applied (%d -> %d OVR, %d attrs%s, EndGame=%.1f, synced %d PlayerData)",
@@ -3119,32 +3325,54 @@ static void ApplyMaxAttributes99MainThread(int req_mode) {
 
 __attribute__((noinline))
 static void ServiceMainThreadProgressionTasks(int mode) {
-    if (!g_prog_sigs_ok || (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE)) {
+    if ((!g_prog_sigs_ok && !g_badge_sigs_ok) ||
+        (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE)) {
         return;
     }
-    LONG req = InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0);
+    LONG ovr_req = g_prog_sigs_ok ? InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0) : 0;
+    LONG badge_req = g_badge_sigs_ok ? InterlockedCompareExchange(&g_badge_auto_req_pending, 0, 0) : 0;
     ULONGLONG now = GetTickCount64();
     int poll_due = (now >= (ULONGLONG)g_live_ovr_last_tick + 1000ULL);
-    if (!req && !poll_due) return;
+    if (!ovr_req && !badge_req && !poll_due) return;
 
     if (InterlockedCompareExchange(&g_attr_max_in_progress, 1, 0) != 0) return;
 
     if (((FnIsMainThread)ADDR_IS_MAIN_THREAD)() != 0) {
-        req = InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0);
-        if (req != 0) {
+        int handled_req = 0;
+        if (g_prog_sigs_ok && InterlockedCompareExchange(&g_attr_max_req_mode, 0, 0) != 0) {
             LONG claimed = InterlockedExchange(&g_attr_max_req_mode, 0);
             if (claimed != 0) {
                 ApplyMaxAttributes99MainThread((int)claimed);
-                g_live_ovr_last_tick = (LONG64)now;
+                handled_req = 1;
                 InterlockedIncrement(&g_attr_max_done_seq);
             }
+        }
+        if (g_badge_sigs_ok && InterlockedCompareExchange(&g_badge_auto_req_pending, 0, 0) != 0) {
+            LONG claimed = InterlockedExchange(&g_badge_auto_req_pending, 0);
+            if (claimed != 0) {
+                ApplyAutoMaxBadgesMainThread(0);
+                handled_req = 1;
+                InterlockedIncrement(&g_badge_auto_done_seq);
+            }
+        }
+        if (handled_req) {
+            g_live_ovr_last_tick = (LONG64)now;
         } else if (poll_due) {
             g_live_ovr_last_tick = (LONG64)now;
             uintptr_t cd = 0;
             if (IsProgressionDataReady(&cd)) {
-                RefreshLiveOvrStatsMainThread(cd);
+                if (g_prog_sigs_ok) {
+                    RefreshLiveOvrStatsMainThread(cd);
+                }
+                if (g_badge_sigs_ok) {
+                    if (g_cfg.auto_max_badges) {
+                        ApplyAutoMaxBadgesMainThread(1);
+                    }
+                    RefreshLiveBadgeMetaMainThread(cd);
+                }
             } else {
                 InterlockedExchange(&g_live_ovr_valid, 0);
+                InterlockedExchange(&g_live_badge_meta_valid, 0);
             }
         }
     }
@@ -3230,40 +3458,76 @@ static int SetBadgePointsSafe(const int cat_pts[4], int extra_per_cat, char *msg
     }
 
     if (extra_per_cat < 0) extra_per_cat = 0;
-    if (extra_per_cat > 60) extra_per_cat = 60;
+    if (extra_per_cat > 63) extra_per_cat = 63;
 
-    /* Keep sum(extra[0..8]) <= 255 (fits 8-bit pool bits 1..8) */
+    /* Clear index 0 (NONE) and sum extra over unused 5..8 only */
+    SafeWriteU16(cd + OFF_CD_BADGE_EXTRA, 0U);
+    SafeWriteU16(cd + OFF_CD_BADGE_EARNED, 0U);
+
     uint32_t existing_other_extra = 0;
-    for (int i = 4; i < 9; i++) {
+    for (int i = BADGE_CAT_MAX + 1; i < 9; i++) {
         uint16_t v = 0;
         SafeReadU16(cd + OFF_CD_BADGE_EXTRA + (size_t)i * 2U, &v);
         existing_other_extra += v;
     }
 
-    uint32_t pool_target = 240U;
-    if (existing_other_extra + (uint32_t)extra_per_cat * 4U > pool_target) {
+    uint32_t pool_target = existing_other_extra + (uint32_t)extra_per_cat * 4U;
+    if (pool_target > 255U) {
+        extra_per_cat = (int)((255U - (existing_other_extra < 255U ? existing_other_extra : 255U)) / 4U);
         pool_target = existing_other_extra + (uint32_t)extra_per_cat * 4U;
-        if (pool_target > 250U) {
-            extra_per_cat = (int)((250U - (existing_other_extra < 250U ? existing_other_extra : 250U)) / 4U);
-            pool_target = existing_other_extra + (uint32_t)extra_per_cat * 4U;
-        }
     }
 
     /* Update 8-bit extra pool in USERDATA_MYPLAYER + 0x2822c (bits 1..8) */
     uint32_t new_pool_raw = (pool_raw & ~0x1FEU) | ((pool_target & 0xFFU) << 1);
     SafeWriteU32(pool_addr, new_pool_raw);
 
+    int applied_pts[4] = {0, 0, 0, 0};
     for (int i = 0; i < 4; i++) {
+        int cat = BADGE_CAT_MIN + i;
         int desired = cat_pts[i];
         if (desired < extra_per_cat) desired = extra_per_cat;
         if (desired > 200) desired = 200;
-        SafeWriteU16(cd + OFF_CD_BADGE_EXTRA + (size_t)i * 2U, (uint16_t)extra_per_cat);
-        SafeWriteU16(cd + OFF_CD_BADGE_EARNED + (size_t)i * 2U, (uint16_t)desired);
+        applied_pts[i] = desired;
+        SafeWriteU16(cd + OFF_CD_BADGE_EXTRA + (size_t)cat * 2U, (uint16_t)extra_per_cat);
+        SafeWriteU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, (uint16_t)desired);
     }
+    g_live_ovr_last_tick = 0;
 
     snprintf(msg, msg_sz, "Badge points set [%d,%d,%d,%d] (extra=%d, pool=%u)",
-             cat_pts[0], cat_pts[1], cat_pts[2], cat_pts[3], extra_per_cat, pool_target);
+             applied_pts[0], applied_pts[1], applied_pts[2], applied_pts[3],
+             extra_per_cat, pool_target);
     return 1;
+}
+
+static int RequestAutoMaxBadges(char *msg, size_t msg_sz) {
+    if (!g_badge_sigs_ok || !g_hook_gamemode_ok) {
+        int fallback_cats[4] = {80, 60, 60, 60};
+        return SetBadgePointsSafe(fallback_cats, 59, msg, msg_sz);
+    }
+    int mode = GetRealGameMode();
+    if (mode != GAMEMODE_MYCAREER && mode != GAMEMODE_CAREEROFFLINE) {
+        snprintf(msg, msg_sz, "Enter MyCAREER save first to auto-max Badge Points");
+        return 0;
+    }
+    if (GetCareerDataPtr() == 0) {
+        snprintf(msg, msg_sz, "CAREERMODE_DATA not active yet");
+        return 0;
+    }
+
+    LONG prev_seq = InterlockedCompareExchange(&g_badge_auto_done_seq, 0, 0);
+    InterlockedExchange(&g_badge_auto_req_pending, 1L);
+
+    for (int iter = 0; iter < 60; iter++) {
+        if (InterlockedCompareExchange(&g_badge_auto_done_seq, 0, 0) != prev_seq) {
+            snprintf(msg, msg_sz, "%s", g_badge_auto_result_msg);
+            return (int)InterlockedCompareExchange(&g_badge_auto_last_ok, 0, 0);
+        }
+        Sleep(25);
+    }
+
+    InterlockedExchange(&g_badge_auto_req_pending, 0);
+    snprintf(msg, msg_sz, "Timed out waiting for game main thread (unpause or enter MyCAREER menu)");
+    return 0;
 }
 
 static int SetPreludeOverFlag(int val, char *msg, size_t msg_sz) {
@@ -3502,7 +3766,7 @@ static void ProcessPendingCommand(void) {
         return;
     }
 
-    char msg[512] = {0};
+    char msg[768] = {0};
     if (strcmp(action, "set_config") == 0) {
         int64_t v = 0;
         if (JsonGetI64(txt, "cutscene_bridge", &v)) g_cfg.cutscene_bridge = (v != 0);
@@ -3537,14 +3801,16 @@ static void ProcessPendingCommand(void) {
         SetOnlineCurrencies(vc, mt, tokens, msg, sizeof(msg));
         SaveBridgeConfig();
     } else if (strcmp(action, "set_badges") == 0) {
-        int cats[4] = {60, 60, 60, 60};
-        int64_t v = 0, extra = 40;
+        int cats[4] = {80, 60, 60, 60};
+        int64_t v = 0, extra = 59;
         if (JsonGetI64(txt, "finishing", &v)) cats[0] = (int)v;
         if (JsonGetI64(txt, "shooting", &v)) cats[1] = (int)v;
         if (JsonGetI64(txt, "playmaking", &v)) cats[2] = (int)v;
         if (JsonGetI64(txt, "defense", &v)) cats[3] = (int)v;
         if (JsonGetI64(txt, "extra_per_cat", &v)) extra = v;
         SetBadgePointsSafe(cats, (int)extra, msg, sizeof(msg));
+    } else if (strcmp(action, "max_badges_auto") == 0) {
+        RequestAutoMaxBadges(msg, sizeof(msg));
     } else if (strcmp(action, "max_all") == 0) {
         int64_t include_ovr = g_cfg.max_all_include_ovr ? 1 : 0;
         int64_t unlock_caps = 0;
@@ -3560,15 +3826,15 @@ static void ProcessPendingCommand(void) {
         ApplyValidateClothesBypass(1);
         SaveBridgeConfig();
 
-        char m1[64] = {0}, m2[64] = {0}, m3[96] = {0}, m4[192] = {0};
+        char m1[64] = {0}, m2[64] = {0}, m3[192] = {0}, m4[192] = {0};
         SetOfflineSP(9999999U, m1, sizeof(m1));
         SetOnlineCurrencies(9999999LL, 9999999LL, 9999LL, m2, sizeof(m2));
-        int max_cats[4] = {60, 60, 60, 60};
-        SetBadgePointsSafe(max_cats, 40, m3, sizeof(m3));
         if (include_ovr != 0) {
             RequestMaxAttributes99(unlock_caps != 0, m4, sizeof(m4));
+            RequestAutoMaxBadges(m3, sizeof(m3));
             snprintf(msg, sizeof(msg), "Max All: %s | %s | %s | %s", m1, m2, m3, m4);
         } else {
+            RequestAutoMaxBadges(m3, sizeof(m3));
             snprintf(msg, sizeof(msg), "Max All: %s | %s | %s", m1, m2, m3);
         }
     } else if (strcmp(action, "set_ovr_99") == 0) {
@@ -3670,9 +3936,10 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         if (IsReadablePtr(cd + OFF_CD_BADGE_EARNED, 0x60)) {
             badges_valid = 1;
             for (int i = 0; i < 4; i++) {
-                SafeReadU16(cd + OFF_CD_BADGE_EARNED + (size_t)i * 2U, &earned[i]);
-                SafeReadU16(cd + OFF_CD_BADGE_EXTRA + (size_t)i * 2U, &extra[i]);
-                SafeReadU32(cd + OFF_CD_BADGE_PROGRESS + (size_t)i * 4U, &prog[i]);
+                int cat = BADGE_CAT_MIN + i;
+                SafeReadU16(cd + OFF_CD_BADGE_EARNED + (size_t)cat * 2U, &earned[i]);
+                SafeReadU16(cd + OFF_CD_BADGE_EXTRA + (size_t)cat * 2U, &extra[i]);
+                SafeReadU32(cd + OFF_CD_BADGE_PROGRESS + (size_t)cat * 4U, &prog[i]);
             }
             uint32_t pool_raw = 0;
             if (SafeReadU32(ADDR_USERDATA_MYPLAYER + OFF_UD_EXTRA_BADGE_POOL, &pool_raw)) {
@@ -3685,6 +3952,18 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
             SafeReadU32(cd + OFF_CD_STORY_DATA + OFF_SD_ONCOURT_SCENE, &oncourt_scene);
             SafeReadU32(cd + OFF_CD_STORY_DATA + OFF_SD_PREGAME_SCENE, &pregame_scene);
             SafeReadU32(cd + OFF_CD_STORY_DATA + OFF_SD_QUEUED_SCENE, &queued_scene);
+        }
+    }
+
+    int badge_meta_valid = (badges_valid && InterlockedCompareExchange(&g_live_badge_meta_valid, 0, 0) != 0);
+    int b_base[4] = {0, 0, 0, 0};
+    int b_pot[4] = {0, 0, 0, 0};
+    int b_max[4] = {0, 0, 0, 0};
+    if (badge_meta_valid) {
+        for (int i = 0; i < 4; i++) {
+            b_base[i] = (int)InterlockedCompareExchange(&g_live_badge_base[i], 0, 0);
+            b_pot[i] = (int)InterlockedCompareExchange(&g_live_badge_pot[i], 0, 0);
+            b_max[i] = (int)InterlockedCompareExchange(&g_live_badge_max_spend[i], 0, 0);
         }
     }
 
@@ -3714,7 +3993,7 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         "  \"real_mode\": %d,\n"
         "  \"pointers\": {\"career_data_valid\": %s, \"currency_obj_valid\": %s, \"vc_valid\": %s},\n"
         "  \"currency\": {\"sp_valid\": %s, \"offline_sp\": %u, \"vc_valid\": %s, \"vc\": %lld, \"mt\": %lld, \"tokens\": %lld},\n"
-        "  \"badges\": {\"valid\": %s, \"extra_pool\": %u, \"earned\": [%u,%u,%u,%u], \"extra\": [%u,%u,%u,%u], \"progress\": [%u,%u,%u,%u]},\n"
+        "  \"badges\": {\"valid\": %s, \"sigs_ok\": %s, \"meta_valid\": %s, \"extra_pool\": %u, \"earned\": [%u,%u,%u,%u], \"potential\": [%d,%d,%d,%d], \"base_potential\": [%d,%d,%d,%d], \"max_spendable\": [%d,%d,%d,%d], \"extra\": [%u,%u,%u,%u], \"progress\": [%u,%u,%u,%u]},\n"
         "  \"store\": {\n"
         "    \"purchases_ok\": %lld,\n"
         "    \"items_granted\": %lld,\n"
@@ -3776,8 +4055,14 @@ static void WriteStateJson(const TkWorldDiag *tk_in) {
         vc_valid ? "true" : "false",
         sp_valid ? "true" : "false", (unsigned)offline_sp,
         vc_valid ? "true" : "false", (long long)vc, (long long)mt, (long long)tokens,
-        badges_valid ? "true" : "false", (unsigned)extra_pool,
+        badges_valid ? "true" : "false",
+        g_badge_sigs_ok ? "true" : "false",
+        badge_meta_valid ? "true" : "false",
+        (unsigned)extra_pool,
         (unsigned)earned[0], (unsigned)earned[1], (unsigned)earned[2], (unsigned)earned[3],
+        b_pot[0], b_pot[1], b_pot[2], b_pot[3],
+        b_base[0], b_base[1], b_base[2], b_base[3],
+        b_max[0], b_max[1], b_max[2], b_max[3],
         (unsigned)extra[0],  (unsigned)extra[1],  (unsigned)extra[2],  (unsigned)extra[3],
         (unsigned)prog[0],   (unsigned)prog[1],   (unsigned)prog[2],   (unsigned)prog[3],
         (long long)g_offline_purchases_ok,
@@ -4132,6 +4417,7 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
     g_hook_anim_sync_ok = InstallAnimSyncHook();
     g_hook_inv_reset_ok = InstallInvResetHook();
     g_prog_sigs_ok = VerifyProgressionSignatures();
+    g_badge_sigs_ok = VerifyBadgeSignatures();
     InstallTattooHooks();
     LoadOfflineTattoos();
     g_hook_netmode_ok = InstallGetArenaNetModeHook();
@@ -4185,10 +4471,11 @@ static DWORD WINAPI BridgeWorkerThread(LPVOID param) {
         if (g_cfg.freeze_vc && mode > 0) {
             SafeWriteI64(ADDR_GLOBAL_VC_ARRAY + 0, g_cfg.freeze_vc_val);
         }
-        if (g_cfg.auto_max_badges && (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
-            int max_cats[4] = {60, 60, 60, 60};
+        if (g_cfg.auto_max_badges && !g_badge_sigs_ok &&
+            (mode == GAMEMODE_MYCAREER || mode == GAMEMODE_CAREEROFFLINE)) {
+            int max_cats[4] = {80, 60, 60, 60};
             char dummy[128];
-            SetBadgePointsSafe(max_cats, 40, dummy, sizeof(dummy));
+            SetBadgePointsSafe(max_cats, 59, dummy, sizeof(dummy));
         }
 
         TkWorldDiag tk_diag;

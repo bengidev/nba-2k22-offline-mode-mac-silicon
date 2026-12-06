@@ -21,7 +21,7 @@ import nba2k22_studio as studio  # noqa: E402
 
 
 class StudioOvrTests(unittest.TestCase):
-    def test_html_contains_ovr_controls(self) -> None:
+    def test_html_contains_ovr_and_badge_controls(self) -> None:
         html = studio.HTML_PAGE
         for token in (
             "chkMaxAllOvr",
@@ -30,6 +30,9 @@ class StudioOvrTests(unittest.TestCase):
             "set_ovr_99",
             "statOVR",
             "ovrLiveInfo",
+            "autoMaxBadges",
+            "max_badges_auto",
+            "inBExtra",
         ):
             self.assertIn(token, html, f"Missing UI token {token!r}")
 
@@ -121,6 +124,21 @@ class StudioOvrTests(unittest.TestCase):
                     self.assertEqual(written3["action"], "set_ovr_99")
                     self.assertEqual(written3["unlock_all_caps"], 1)
                     self.assertEqual(written3["seq"], 3)
+
+                    req4 = Request(
+                        f"{base_url}/api/command",
+                        data=json.dumps({"action": "max_badges_auto"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlopen(req4, timeout=5) as resp4:
+                        res4 = json.loads(resp4.read().decode("utf-8"))
+                    self.assertTrue(res4["ok"])
+                    self.assertEqual(res4["seq"], 4)
+
+                    written4 = json.loads(cmd_path.read_text(encoding="utf-8"))
+                    self.assertEqual(written4["action"], "max_badges_auto")
+                    self.assertEqual(written4["seq"], 4)
                 finally:
                     server.shutdown()
                     server.server_close()

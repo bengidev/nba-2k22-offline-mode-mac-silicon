@@ -664,18 +664,18 @@ HTML_PAGE = r"""<!doctype html>
 
     <div class="card">
       <h2>Badge Upgrade Points (MyCAREER)</h2>
-      <p class="hint">Updates <code>earned_badge_pts</code> (+0x17a64) &amp; <code>extra_badge_pts</code> (+0x17a9c) while syncing the 8-bit <code>USERDATA_MYPLAYER+0x2822c</code> pool to preserve game invariants (<code>earned &gt;= extra</code> &amp; <code>sum(extra) &lt;= pool</code>). Note: requires an active MyCAREER save.</p>
+      <p class="hint">Updates category indices <code>1..4</code> (<code>Finishing, Shooting, Playmaking, Defense/Rebounding</code>) in <code>earned_badge_pts</code> (+0x17a64) &amp; <code>extra_badge_pts</code> (+0x17a9c) while syncing the 8-bit <code>USERDATA_MYPLAYER+0x2822c</code> pool (<code>earned &gt;= extra</code> &amp; <code>sum(extra) &lt;= 255</code>). <strong>Auto-Fit Max All Badges</strong> calculates your build's exact spendable points across all 20 badges per category so <code>Earned == Potential</code> with zero unspendable leftover. Requires an active MyCAREER save.</p>
       <div class="row">
-        <label class="field">Finishing <input id="inB0" type="number" min="0" max="200" value="60" /></label>
+        <label class="field">Finishing <input id="inB0" type="number" min="0" max="200" value="80" /></label>
         <label class="field">Shooting <input id="inB1" type="number" min="0" max="200" value="60" /></label>
         <label class="field">Playmaking <input id="inB2" type="number" min="0" max="200" value="60" /></label>
         <label class="field">Defense/Reb <input id="inB3" type="number" min="0" max="200" value="60" /></label>
-        <label class="field">Extra / Cat (0..60) <input id="inBExtra" type="number" min="0" max="60" value="40" /></label>
+        <label class="field">Extra / Cat (0..63) <input id="inBExtra" type="number" min="0" max="63" value="59" /></label>
       </div>
       <div class="row">
-        <button class="btn primary" onclick="applyBadges()">Apply Badge Points</button>
-        <button class="btn secondary" onclick="maxBadges()">Max Default (60 / Extra 40)</button>
-        <label class="toggle"><input id="chkAutoBadges" type="checkbox" onchange="saveConfig()" /> Keep at Max during MyCAREER session</label>
+        <button class="btn primary" onclick="autoMaxBadges()">Auto-Fit Max All Badges (Full Fill)</button>
+        <button class="btn secondary" onclick="applyBadges()">Apply Custom Points</button>
+        <label class="toggle"><input id="chkAutoBadges" type="checkbox" onchange="saveConfig()" /> Keep at Auto-Max during MyCAREER session</label>
       </div>
       <p id="badgeLiveInfo" class="hint">Live badge status: waiting for MyCAREER save...</p>
     </div>
@@ -985,6 +985,10 @@ function saveConfig() {
   });
 }
 
+function autoMaxBadges() {
+  sendCmd({ action: "max_badges_auto" });
+}
+
 function applyBadges() {
   sendCmd({
     action: "set_badges",
@@ -994,11 +998,6 @@ function applyBadges() {
     defense: +val("inB3"),
     extra_per_cat: +val("inBExtra")
   });
-}
-
-function maxBadges() {
-  setVal("inB0", 60); setVal("inB1", 60); setVal("inB2", 60); setVal("inB3", 60); setVal("inBExtra", 40);
-  applyBadges();
 }
 
 function triggerScene(id) {
@@ -1110,9 +1109,20 @@ async function pollState() {
 
     const bg = st.badges || {};
     if (bg.valid) {
-      document.getElementById("statBadges").textContent = bg.earned.join(" / ");
-      document.getElementById("badgeLiveInfo").textContent =
-        `Live Badge Earned: [${bg.earned.join(", ")}] | Extra: [${bg.extra.join(", ")}] | Extra Pool: ${bg.extra_pool}`;
+      if (bg.meta_valid && Array.isArray(bg.potential)) {
+        const paired = bg.earned.map((v, i) => `${v}/${bg.potential[i]}`);
+        document.getElementById("statBadges").textContent = paired.join(" \u00b7 ");
+        document.getElementById("badgeLiveInfo").textContent =
+          `Earned/Potential: [${paired.join(", ")}] | Max Spendable: [${(bg.max_spendable || []).join(", ")}] | Extra: [${bg.extra.join(", ")}] | Pool: ${bg.extra_pool}/255`;
+      } else if (alive && bg.sigs_ok === undefined) {
+        document.getElementById("statBadges").textContent = bg.earned.join(" / ");
+        document.getElementById("badgeLiveInfo").textContent =
+          `Earned: [${bg.earned.join(", ")}] | Extra: [${bg.extra.join(", ")}] | Pool: ${bg.extra_pool} \u2014 Restart NBA 2K22 to activate exact full-fill badge auto-calculation in dinput8.dll.`;
+      } else {
+        document.getElementById("statBadges").textContent = bg.earned.join(" / ");
+        document.getElementById("badgeLiveInfo").textContent =
+          `Earned: [${bg.earned.join(", ")}] | Extra: [${bg.extra.join(", ")}] | Pool: ${bg.extra_pool}/255`;
+      }
     } else {
       document.getElementById("statBadges").textContent = "-";
       document.getElementById("badgeLiveInfo").textContent = "Live badge status: load a MyCAREER save to read/modify.";
